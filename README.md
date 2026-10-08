@@ -1,5 +1,7 @@
 # Coachello Email Agent
 
+> **Catégorie : Pro** (Coachello). En prod sur https://coachello-mail-agent.netlify.app
+
 Agent email autonome : lit Gmail, classifie avec Claude, propose des brouillons, l'équipe valide.
 
 ---
@@ -7,10 +9,10 @@ Agent email autonome : lit Gmail, classifie avec Claude, propose des brouillons,
 ## Architecture
 
 ```
-Netlify (plan gratuit)
-├── Frontend React (dashboard Kanban de validation)
+Netlify
+├── Frontend React (inbox Gmail + filtres par priorité + panneau de réponse)
 ├── Netlify Functions (API endpoints)
-└── manual-poll — polling Gmail déclenché manuellement (cron auto sur Netlify Pro)
+└── poll-emails-background : cron horaire qui analyse les non-lus restants
 
 Supabase (PostgreSQL gratuit)
 └── Base de données (emails, guide, exemples, règles)
@@ -26,7 +28,8 @@ Supabase (PostgreSQL gratuit)
 - **Reply All** : les réponses incluent tous les destinataires (To + CC) sauf l'expéditeur Coachello
 - **Redraft avec contexte** : possibilité de donner des instructions à Claude pour régénérer le brouillon
 - **Envoyer & Enregistrer** : envoyer la réponse et sauvegarder l'échange comme exemple pour Claude
-- **Mark as read / Tout lire** : supprime l'email de la DB + le marque comme lu dans Gmail (repasse en non lu dans Gmail → re-polling automatique)
+- **Analyse de tous les non lus** : chaque thread non lu de l'inbox est analysé (toutes pages, quelle que soit sa date). L'analyse est conservée tant que l'email reste non lu dans Gmail
+- **Mark as read / Tout lire** : supprime l'email de la DB + le marque comme lu dans Gmail (repasse en non lu dans Gmail → ré-analysé automatiquement)
 - **Alerte URGENT** : notification email automatique quand un email est classé comme urgent
 - **Signaler comme spam** : marque l'email comme spam dans Gmail
 - **Brouillon Gmail** : enregistre la réponse comme brouillon dans Gmail (pour URGENT/IMPORTANT)
@@ -137,10 +140,13 @@ Dans Netlify : Domain Settings → Add custom domain → `agent.coachello.io`
   - **Donner du contexte** : ajouter des instructions pour régénérer le brouillon
 - Colonne Faible : bouton **Tout lire** pour marquer tous les emails faibles comme lus d'un coup
 
-### Polling Gmail
-- Cliquer **Lancer le polling** en bas à droite du dashboard
-- Le badge affiche le nombre de mails non lus dans Gmail
-- **Actualiser** recharge la liste depuis la base (sans re-pollier Gmail)
+### Analyse des emails (comment ça marche)
+- **Règle** : tout thread non lu de l'inbox doit avoir une analyse (le dernier message du thread est analysé, avec l'historique du thread en contexte). Une analyse n'est supprimée que quand l'email est lu dans Gmail (`sync-read`), jamais parce qu'il est ancien ou en page 2.
+- **Automatique (dashboard ouvert)** : au chargement puis toutes les 2 min, le dashboard demande à `manual-poll` la liste des non-lus non analysés, puis appelle `analyze-email` pour chacun (2 en parallèle). Un email en erreur n'est pas retenté automatiquement dans la même session (coût Claude).
+- **Automatique (dashboard fermé)** : cron horaire `poll-emails-background`. Une fonction planifiée Netlify est coupée à 30 s : il traite ~3 emails en parallèle pendant 12 s puis s'arrête, le reste passe au run suivant.
+- **Bouton « Analyser tous les non lus »** : même traitement que l'automatique, mais retente aussi les emails en erreur.
+- **Alerte URGENT** : envoyée uniquement à la création de l'analyse (pas de doublon si le cron et le dashboard analysent le même email en même temps).
+- **Actualiser** recharge la liste (sans relancer d'analyse).
 
 ### Administration (panneau Admin)
 - **Guide** : uploader ou éditer le document de référence (.docx ou texte)
@@ -157,8 +163,11 @@ coachello-email-agent/
 │   ├── _db.ts                      ← Helper connexion Supabase (postgres.js)
 │   ├── _gmail.ts                   ← Helper client Gmail + buildRawEmail (RFC 2047)
 │   ├── _claude.ts                  ← Helper appel Claude (claude-sonnet-4-6)
-│   ├── manual-poll.mts             ← Polling Gmail manuel (bouton dashboard)
-│   ├── poll-emails.mts             ← Polling Gmail (cron sur Netlify Pro)
+│   ├── _processOne.ts              ← Quoi analyser (findUnanalyzed), purge des lus, analyse d'1 email
+│   ├── manual-poll.mts             ← Liste des non-lus à analyser (+ compteurs non-lus / brouillons)
+│   ├── analyze-email.mts           ← Analyse Claude d'1 email (appelée par le dashboard)
+│   ├── sync-read.mts               ← Supprime les analyses des emails lus dans Gmail
+│   ├── poll-emails-background.mts  ← Cron horaire : analyse les non-lus restants
 │   ├── get-emails.mts              ← GET /api/emails
 │   ├── email-action.mts            ← POST /api/emails/:id/:action
 │   ├── email-redraft-background.mts ← Background function pour redraft Claude
@@ -191,25 +200,10 @@ coachello-email-agent/
 
 ---
 
-## Passer en production (Netlify Pro)
+## Polling automatique (cron)
 
-Pour activer le polling automatique toutes les 20 minutes :
-
-1. Upgrader vers Netlify Pro ($19/mois) dans les billing settings
-2. Dans `netlify.toml`, décommenter :
-   ```toml
-   [functions."poll-emails"]
-     schedule = "*/20 * * * *"
-   ```
-3. Dans `netlify/functions/poll-emails.mts`, décommenter :
-   ```typescript
-   export const config: Config = { schedule: '*/20 * * * *' };
-   ```
-   Et réactiver l'import en haut du fichier :
-   ```typescript
-   import type { Config } from '@netlify/functions';
-   ```
-4. Push → redéploiement automatique
+Déjà actif : `poll-emails-background` tourne toutes les heures (`schedule = "0 * * * *"` dans `netlify.toml`).
+Pour une analyse plus réactive quand personne n'a le dashboard ouvert, passer le schedule à `*/15 * * * *`.
 
 ---
 

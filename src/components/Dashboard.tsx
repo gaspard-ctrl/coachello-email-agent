@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useMemo, Component } from 'react'
+import { useState, useEffect, useCallback, useMemo, useRef, Component } from 'react'
 import { createPortal } from 'react-dom'
 import type { Email, GmailEmail, Classification } from '../types'
 import EmailList from './EmailList'
@@ -159,17 +159,101 @@ export default function Dashboard() {
     fetchCounts()
   }, [fetchInbox, fetchAnalyzed, fetchSent, fetchCounts, syncRead])
 
-  // Au mount : si rien en cache, fetch ; sinon refresh en arrière-plan
+  const upsertAnalyzed = useCallback((email: Email) => {
+    setAnalyzedEmails(prev => {
+      const next = prev.filter(e => e.gmail_id !== email.gmail_id).concat(email)
+      inboxCache.analyzedEmails = next
+      return next
+    })
+  }, [])
+
+  // ─────────────────────────────────────────────────────────────
+  // Analyse de tous les non-lus : automatique (au chargement puis toutes les
+  // 2 min) et via le bouton. Le serveur donne la liste des non-lus encore non
+  // analysés (toutes pages), puis on appelle /analyze-email pour chacun.
+  // ─────────────────────────────────────────────────────────────
+  const analysisRunning = useRef(false)
+  // Emails ignorés ou en erreur pendant la session : l'analyse auto ne les retente
+  // pas toutes les 2 min (coût Claude). Le bouton, lui, retente tout.
+  const autoSkip = useRef(new Set<string>())
+
+  const analyzeUnread = useCallback(async (auto: boolean) => {
+    if (analysisRunning.current) return
+    analysisRunning.current = true
+    setPolling(true)
+    setPollProgress(null)
+    if (!auto) setPollResult(null)
+
+    let analyzed = 0
+    let failed = 0
+    try {
+      const plan = await apiGet<{ toProcess: { gmail_id: string; thread_id: string }[] }>('/manual-poll')
+      const queue = auto
+        ? plan.toProcess.filter(m => !autoSkip.current.has(m.gmail_id))
+        : plan.toProcess
+
+      if (queue.length > 0) {
+        let done = 0
+        let next = 0
+        setPollProgress({ done, total: queue.length })
+        const worker = async () => {
+          while (next < queue.length) {
+            const item = queue[next++]
+            try {
+              const res = await apiPost<{ email?: Email; skipped?: boolean }>(
+                '/analyze-email',
+                { ...item, skip_if_read: true },
+              )
+              if (res.email) {
+                analyzed++
+                upsertAnalyzed(res.email)
+              } else {
+                autoSkip.current.add(item.gmail_id)
+              }
+            } catch {
+              failed++
+              autoSkip.current.add(item.gmail_id)
+            }
+            done++
+            setPollProgress({ done, total: queue.length })
+          }
+        }
+        // 2 en parallèle : ~4x plus rapide que le séquentiel, sans dépasser le débit Claude
+        await Promise.all(Array.from({ length: 2 }, worker))
+      }
+
+      if (!auto || analyzed > 0 || failed > 0) {
+        setPollResult(
+          queue.length === 0
+            ? 'Tous les non lus sont analysés'
+            : `${analyzed} email(s) analysé(s)${failed > 0 ? `, ${failed} en erreur (relance le bouton)` : ''}`,
+        )
+        setTimeout(() => setPollResult(null), 8000)
+      }
+    } catch (err) {
+      setPollResult(`Erreur analyse : ${err instanceof Error ? err.message : 'inconnue'}`)
+      setTimeout(() => setPollResult(null), 8000)
+    } finally {
+      analysisRunning.current = false
+      setPolling(false)
+      setPollProgress(null)
+    }
+    if (!auto || analyzed > 0) await refreshAll()
+  }, [refreshAll, upsertAnalyzed])
+
+  // Au mount : si rien en cache, fetch ; sinon refresh en arrière-plan.
+  // Après chaque refresh, on analyse automatiquement les nouveaux non-lus.
   useEffect(() => {
-    refreshAll()
-    const interval = setInterval(refreshAll, 2 * 60 * 1000)
+    const tick = () => refreshAll().then(() => analyzeUnread(true))
+    tick()
+    const interval = setInterval(tick, 2 * 60 * 1000)
     const onRefresh = () => { refreshAll() }
     window.addEventListener('dashboard:refresh', onRefresh)
     return () => {
       clearInterval(interval)
       window.removeEventListener('dashboard:refresh', onRefresh)
     }
-  }, [refreshAll])
+  }, [refreshAll, analyzeUnread])
 
   // ─────────────────────────────────────────────────────────────
   // Merge & filter
@@ -350,11 +434,7 @@ export default function Dashboard() {
       )
       if (res.email) {
         setSelectedEmail(res.email)
-        setAnalyzedEmails(prev => {
-          const next = prev.filter(e => e.gmail_id !== res.email!.gmail_id).concat(res.email!)
-          inboxCache.analyzedEmails = next
-          return next
-        })
+        upsertAnalyzed(res.email)
       } else if (res.skipped) {
         setPollResult(`Email ignoré (${res.reason ?? 'raison inconnue'})`)
         setTimeout(() => setPollResult(null), 4000)
@@ -516,40 +596,7 @@ export default function Dashboard() {
     setReadingFaible(false)
   }
 
-  const handlePoll = async () => {
-    setPolling(true)
-    setPollResult(null)
-    setPollProgress(null)
-    try {
-      await syncRead()
-      let totalProcessed = 0
-      let remaining = 1
-      while (remaining > 0) {
-        const res = await apiFetch('/manual-poll')
-        const text = await res.text()
-        let data: any
-        try { data = JSON.parse(text) } catch { data = null }
-        if (!res.ok || !data?.success) {
-          setPollResult(`Erreur ${res.status}${data?.error ? ` : ${data.error}` : ''}`)
-          break
-        }
-        totalProcessed += data.processed ?? 0
-        remaining = data.remaining ?? 0
-        if (remaining > 0) {
-          setPollProgress({ done: totalProcessed, total: totalProcessed + remaining })
-          fetchInbox()
-          fetchAnalyzed()
-        }
-      }
-      await refreshAll()
-      setPollResult(totalProcessed > 0 ? `${totalProcessed} email(s) traité(s)` : 'Aucun nouveau mail')
-    } catch {
-      setPollResult(`Erreur réseau`)
-    }
-    setPolling(false)
-    setPollProgress(null)
-    setTimeout(() => setPollResult(null), 8000)
-  }
+  const handlePoll = () => { analyzeUnread(false) }
 
   const openUsage = async () => {
     setUsageOpen(true)

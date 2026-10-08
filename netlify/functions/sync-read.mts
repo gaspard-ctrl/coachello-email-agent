@@ -1,10 +1,14 @@
 // ============================================================
 // GET /api/sync-read — Supprime de la DB les emails lus dans Gmail
 // Endpoint léger appelé toutes les 2 min par le dashboard
+//
+// Compare avec la liste COMPLÈTE des non-lus (toutes pages, sans fenêtre de date) :
+// un mail ancien ou en 2e page garde son analyse tant qu'il n'est pas lu.
 // ============================================================
 import type { Config } from '@netlify/functions';
-import { getDb, corsHeaders, jsonResponse } from './_db.js';
-import { getGmailClient } from './_gmail.js';
+import { corsHeaders, jsonResponse } from './_db.js';
+import { listUnreadInbox } from './_gmail.js';
+import { purgeReadPending } from './_processOne.js';
 
 export default async function handler(req: Request) {
   if (req.method === 'OPTIONS') {
@@ -12,35 +16,10 @@ export default async function handler(req: Request) {
   }
 
   try {
-    const gmail = getGmailClient();
-    const db = getDb();
-
-    // Lister les emails non lus dans Gmail
-    const listRes = await gmail.users.messages.list({
-      userId: 'me',
-      q: 'in:inbox is:unread -from:me newer_than:3d',
-      maxResults: 50,
-    });
-    const unreadIds = new Set(
-      (listRes.data.messages ?? []).map(m => m.id).filter(Boolean) as string[]
-    );
-
-    // Récupérer les emails pending en DB
-    const pendingRows = await db`
-      SELECT id, gmail_id FROM emails
-      WHERE status = 'pending'
-        AND created_at > NOW() - INTERVAL '7 days'
-    `;
-    const toRemove = (pendingRows as any[]).filter(
-      r => r.gmail_id && !unreadIds.has(r.gmail_id)
-    );
-
-    if (toRemove.length > 0) {
-      const ids = toRemove.map((r: any) => r.id);
-      await db`DELETE FROM emails WHERE id = ANY(${ids})`;
-    }
-
-    return jsonResponse({ success: true, removed: toRemove.length });
+    // Si Gmail échoue, on sort en erreur AVANT toute suppression
+    const unread = await listUnreadInbox();
+    const removed = await purgeReadPending(unread);
+    return jsonResponse({ success: true, removed });
   } catch (err) {
     console.error('[sync-read] Erreur:', err);
     return jsonResponse({ success: false, removed: 0 });

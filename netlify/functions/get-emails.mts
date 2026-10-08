@@ -21,7 +21,9 @@ export default async function handler(req: Request) {
     // Filtres optionnels
     const status         = url.searchParams.get('status');         // pending, locked, validated...
     const classification = url.searchParams.get('classification'); // URGENT, IMPORTANT...
-    const limit          = parseInt(url.searchParams.get('limit') ?? '100');
+    // 300 : couvre tous les non-lus analysés (1 ligne par thread) en restant sous la
+    // limite de 6 Mo de réponse Netlify (body_html inclus, ~12 Ko/ligne en moyenne)
+    const limit          = parseInt(url.searchParams.get('limit') ?? '300');
     const offset         = parseInt(url.searchParams.get('offset') ?? '0');
 
     let emails;

@@ -155,6 +155,41 @@ export function getHeader(headers: any[], name: string): string {
   return headers?.find((h: any) => h.name.toLowerCase() === name.toLowerCase())?.value ?? '';
 }
 
+// Lister TOUS les messages non lus de l'inbox (hors nos propres envois), toutes pages
+// confondues, du plus récent au plus ancien. Pas de fenêtre de date ni de plafond :
+// c'est la source de vérité pour savoir quoi analyser et quelles analyses garder.
+// Throw si une page échoue : un appelant ne doit jamais supprimer d'analyses sur
+// la base d'une liste partielle.
+export interface UnreadMessageRef {
+  id: string;
+  threadId: string;
+}
+
+export async function listUnreadInbox(): Promise<UnreadMessageRef[]> {
+  const gmail = getGmailClient();
+  const gmailAddress = (process.env.GMAIL_ADDRESS ?? '').toLowerCase();
+  const q = gmailAddress
+    ? `in:inbox is:unread -from:me -from:${gmailAddress}`
+    : 'in:inbox is:unread -from:me';
+
+  const refs: UnreadMessageRef[] = [];
+  let pageToken: string | undefined;
+  do {
+    const res = await gmail.users.messages.list({
+      userId: 'me',
+      q,
+      maxResults: 500,
+      ...(pageToken ? { pageToken } : {}),
+    });
+    for (const m of res.data.messages ?? []) {
+      if (m.id) refs.push({ id: m.id, threadId: m.threadId ?? m.id });
+    }
+    pageToken = res.data.nextPageToken ?? undefined;
+  } while (pageToken);
+
+  return refs;
+}
+
 // Récupérer l'historique condensé d'un thread Gmail : tous les messages précédant
 // `currentGmailId` (exclu), du plus ancien au plus récent. Renvoie [] si le thread
 // ne contient qu'un seul message (cas le plus fréquent). Utilisé pour donner le

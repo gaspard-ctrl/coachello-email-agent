@@ -1,15 +1,58 @@
 // ============================================================
-// Helper partagé : traiter UN email Gmail (extraction + Claude + insert DB)
-// Utilisé par manual-poll, poll-emails (cron) et analyze-email (à la demande)
+// Helpers partagés : quoi analyser, quoi purger, et traiter UN email Gmail
+// (extraction + Claude + insert DB). Utilisés par manual-poll (plan d'analyse),
+// sync-read (purge) et poll-emails-background (cron).
 // ============================================================
 import { getDb } from './_db.js';
 import { getGmailClient, extractBody, extractAttachments, getHeader, buildRawEmail, markAsRead, getThreadHistory } from './_gmail.js';
+import type { UnreadMessageRef } from './_gmail.js';
 import { classifyAndDraftEmail } from './_claude.js';
 
 export type ProcessResult =
   | { status: 'processed'; emailDbId: string; classification: string }
   | { status: 'skipped'; reason: string }
   | { status: 'error'; error: string };
+
+/**
+ * Parmi les non-lus, ceux qui restent à analyser : le message le plus récent de
+ * chaque thread, s'il n'a pas déjà une ligne en DB (quel que soit son statut ou
+ * son ancienneté). Un nouveau message dans un thread déjà traité est donc analysé
+ * lui aussi (Claude reçoit l'historique du thread pour ne pas sur-classer une relance).
+ */
+export async function findUnanalyzed(unread: UnreadMessageRef[]): Promise<UnreadMessageRef[]> {
+  // listUnreadInbox renvoie du plus récent au plus ancien → 1er vu = dernier message du thread
+  const seenThreads = new Set<string>();
+  const latestPerThread: UnreadMessageRef[] = [];
+  for (const m of unread) {
+    if (seenThreads.has(m.threadId)) continue;
+    seenThreads.add(m.threadId);
+    latestPerThread.push(m);
+  }
+  if (latestPerThread.length === 0) return [];
+
+  const db = getDb();
+  const ids = latestPerThread.map(m => m.id);
+  const rows = await db`SELECT gmail_id FROM emails WHERE gmail_id = ANY(${ids})` as any[];
+  const analyzed = new Set(rows.map(r => r.gmail_id as string));
+  return latestPerThread.filter(m => !analyzed.has(m.id));
+}
+
+/**
+ * Supprime les analyses 'pending' dont le message n'est plus non-lu dans Gmail
+ * (lu ou sorti de l'inbox). `unread` doit être la liste COMPLÈTE (listUnreadInbox) :
+ * un mail ancien ou en 2e page garde son analyse tant qu'il est non lu.
+ */
+export async function purgeReadPending(unread: UnreadMessageRef[]): Promise<number> {
+  const db = getDb();
+  const unreadIds = new Set(unread.map(m => m.id));
+  const pendingRows = await db`SELECT id, gmail_id FROM emails WHERE status = 'pending'` as any[];
+  const toRemove = pendingRows.filter(r => r.gmail_id && !unreadIds.has(r.gmail_id));
+  if (toRemove.length > 0) {
+    const ids = toRemove.map(r => r.id);
+    await db`DELETE FROM emails WHERE id = ANY(${ids})`;
+  }
+  return toRemove.length;
+}
 
 export async function loadClaudeContext() {
   const db = getDb();
@@ -43,6 +86,10 @@ export async function processOneEmail(
   const context = ctx ?? await loadClaudeContext();
 
   try {
+    // ── Déjà analysé entre-temps (dashboard ouvert en parallèle du cron) → pas de 2e appel Claude ──
+    const existing = await db`SELECT id FROM emails WHERE gmail_id = ${gmailId} LIMIT 1` as any[];
+    if (existing.length > 0) return { status: 'skipped', reason: 'already analyzed' };
+
     const msgRes = await gmail.users.messages.get({
       userId: 'me',
       id: gmailId,
@@ -132,7 +179,7 @@ export async function processOneEmail(
           reasoning      = EXCLUDED.reasoning,
           draft_response = EXCLUDED.draft_response
         WHERE emails.status = 'pending'
-        RETURNING id
+        RETURNING id, (xmax = 0) AS inserted
       ` as any[];
     } catch (insertErr) {
       console.error('[processOneEmail] INSERT principal échoué, fallback legacy:', insertErr);
@@ -149,12 +196,13 @@ export async function processOneEmail(
         ON CONFLICT (gmail_id) DO UPDATE SET
           body_html = EXCLUDED.body_html
         WHERE emails.status = 'pending'
-        RETURNING id
+        RETURNING id, (xmax = 0) AS inserted
       ` as any[];
     }
 
-    // ── Alerte si URGENT ──
-    if (result.classification === 'URGENT') {
+    // ── Alerte si URGENT (seulement si c'est nous qui avons créé la ligne :
+    //    une analyse concurrente du même email n'envoie pas une 2e alerte) ──
+    if (result.classification === 'URGENT' && inserted[0]?.inserted) {
       try {
         const senderEmail = process.env.GMAIL_ADDRESS ?? 'contact@coachello.io';
         const alertAddress = process.env.URGENT_ALERT_EMAIL ?? 'gaspard@coachello.io';
@@ -162,7 +210,7 @@ export async function processOneEmail(
           to: alertAddress,
           from: senderEmail,
           subject: '🚨 MAIL URGENT SUR LA BOITE COACH',
-          body: `Un email urgent vient d'arriver.\n\nDe : ${fromName ? `${fromName} ` : ''}${fromEmail}\nObjet : ${subject}\n\nAnalyse : ${result.reasoning}\n\n→ Traiter sur https://coachello-email-agent.netlify.app`,
+          body: `Un email urgent vient d'arriver.\n\nDe : ${fromName ? `${fromName} ` : ''}${fromEmail}\nObjet : ${subject}\n\nAnalyse : ${result.reasoning}\n\n→ Traiter sur ${process.env.URL ?? 'https://coachello-mail-agent.netlify.app'}`,
         });
         await gmail.users.messages.send({ userId: 'me', requestBody: { raw: alertRaw } });
       } catch (alertErr) {

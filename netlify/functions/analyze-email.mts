@@ -24,6 +24,9 @@ export default async function handler(req: Request) {
     const gmailId = body.gmail_id as string | undefined;
     const threadId = body.thread_id as string | undefined;
     const userContext = typeof body.context === 'string' ? body.context.trim() : '';
+    // Analyse en lot (dashboard) : si le mail a été lu entre-temps, on ne l'analyse pas
+    // (et surtout on ne le repasse pas en non-lu).
+    const skipIfRead = body.skip_if_read === true;
 
     if (!gmailId) {
       return errorResponse('gmail_id requis', 400);
@@ -82,6 +85,10 @@ export default async function handler(req: Request) {
     // Capturer l'état "lu / non-lu" avant l'analyse pour le restaurer en non-lu après si besoin
     const labelIds = msgRes.data.labelIds ?? [];
     const wasUnread = labelIds.includes('UNREAD');
+
+    if (skipIfRead && !wasUnread) {
+      return jsonResponse({ success: false, skipped: true, reason: 'already read' }, 200);
+    }
 
     // ── Ignorer les messages envoyés (label SENT) ──
     if (labelIds.includes('SENT')) {
@@ -142,8 +149,9 @@ export default async function handler(req: Request) {
     });
 
     // ── Stocker en base (fallback progressif si colonnes manquantes) ──
+    let upserted: any[] = [];
     try {
-      await db`
+      upserted = await db`
         INSERT INTO emails (
           gmail_id, thread_id, message_id, from_email, from_name, to_email, cc_emails,
           subject, body_text, body_html, received_at,
@@ -161,10 +169,11 @@ export default async function handler(req: Request) {
           reasoning      = EXCLUDED.reasoning,
           draft_response = EXCLUDED.draft_response
         WHERE emails.status = 'pending'
-      `;
+        RETURNING (xmax = 0) AS inserted
+      ` as any[];
     } catch (insertErr) {
       console.error('[analyze-email] INSERT principal échoué, tentative legacy:', insertErr);
-      await db`
+      upserted = await db`
         INSERT INTO emails (
           gmail_id, thread_id, from_email, from_name, to_email,
           subject, body_text, body_html, received_at,
@@ -177,11 +186,13 @@ export default async function handler(req: Request) {
         ON CONFLICT (gmail_id) DO UPDATE SET
           body_html = EXCLUDED.body_html
         WHERE emails.status = 'pending'
-      `;
+        RETURNING (xmax = 0) AS inserted
+      ` as any[];
     }
 
-    // ── Alerte si URGENT ──
-    if (result.classification === 'URGENT') {
+    // ── Alerte si URGENT (seulement à la création de la ligne : ni une ré-analyse
+    //    avec instructions, ni une analyse concurrente n'envoient une 2e alerte) ──
+    if (result.classification === 'URGENT' && upserted[0]?.inserted) {
       try {
         const senderEmail  = process.env.GMAIL_ADDRESS ?? 'contact@coachello.io';
         const alertAddress = process.env.URGENT_ALERT_EMAIL ?? 'gaspard@coachello.io';
@@ -189,7 +200,7 @@ export default async function handler(req: Request) {
           to:      alertAddress,
           from:    senderEmail,
           subject: '🚨 MAIL URGENT SUR LA BOITE COACH',
-          body: `Un email urgent vient d'arriver sur la boîte Coachello.\n\nDe : ${fromName ? `${fromName} ` : ''}${fromEmail}\nObjet : ${subject}\n\nAnalyse : ${result.reasoning}\n\n→ Traiter sur https://coachello-email-agent.netlify.app`,
+          body: `Un email urgent vient d'arriver sur la boîte Coachello.\n\nDe : ${fromName ? `${fromName} ` : ''}${fromEmail}\nObjet : ${subject}\n\nAnalyse : ${result.reasoning}\n\n→ Traiter sur ${process.env.URL ?? 'https://coachello-mail-agent.netlify.app'}`,
         });
         await gmail.users.messages.send({
           userId: 'me',
