@@ -29,7 +29,7 @@ Supabase (PostgreSQL gratuit)
 - **Redraft avec contexte** : possibilité de donner des instructions à Claude pour régénérer le brouillon
 - **Envoyer & Enregistrer** : envoyer la réponse et sauvegarder l'échange comme exemple pour Claude
 - **Analyse de tous les non lus** : chaque thread non lu de l'inbox est analysé (toutes pages, quelle que soit sa date). L'analyse est conservée tant que l'email reste non lu dans Gmail
-- **Mark as read / Tout lire** : supprime l'email de la DB + le marque comme lu dans Gmail (repasse en non lu dans Gmail → ré-analysé automatiquement)
+- **Mark as read / Read Faible** : marque le thread comme lu dans Gmail puis supprime l'email de la DB (repasse en non lu dans Gmail → ré-analysé automatiquement). Read Faible traite aussi les emails Faible encore non lus quel que soit leur statut (ex. `rejected`) ; un thread non confirmé par Gmail reste en DB, l'échec est affiché et le thread est repris au clic suivant
 - **Alerte URGENT** : notification email automatique quand un email est classé comme urgent
 - **Signaler comme spam** : marque l'email comme spam dans Gmail
 - **Brouillon Gmail** : enregistre la réponse comme brouillon dans Gmail (pour URGENT/IMPORTANT)

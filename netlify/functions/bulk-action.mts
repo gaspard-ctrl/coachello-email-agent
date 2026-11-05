@@ -3,7 +3,12 @@
 // Body: { action: 'mark-read' | 'trash', classification: 'FAIBLE' }
 // ============================================================
 import { getDb, corsHeaders, jsonResponse, errorResponse } from './_db.js';
-import { markAsRead, getGmailClient } from './_gmail.js';
+import { markAsRead, getGmailClient, listUnreadInbox } from './_gmail.js';
+
+// Threads marqués en parallèle : une rafale sans limite déclenche les rate limits Gmail
+const CONCURRENCY = 5;
+// On ne démarre plus de nouveau thread après ce délai (timeout de la fonction : 26s)
+const START_BUDGET_MS = 20_000;
 
 export default async function handler(req: Request) {
   if (req.method === 'OPTIONS') {
@@ -23,12 +28,18 @@ export default async function handler(req: Request) {
 
   const db = getDb();
 
-  // Récupérer tous les emails de cette classification (pending ou locked)
-  const rows = await db`
-    SELECT id, gmail_id, thread_id FROM emails
+  // Emails de cette classification : pending ou locked, plus ceux d'un autre statut encore
+  // non lus dans Gmail (ex. 'rejected' après un échec), qui restent affichés dans la catégorie
+  const unreadIds = new Set(
+    action === 'mark-read' ? (await listUnreadInbox()).map(m => m.id) : []
+  );
+  const allRows = await db`
+    SELECT id, gmail_id, thread_id, status FROM emails
     WHERE classification = ${classification}
-      AND status IN ('pending', 'locked')
-  `;
+  ` as any[];
+  const rows = allRows.filter((r: any) =>
+    ['pending', 'locked'].includes(r.status) || unreadIds.has(r.gmail_id)
+  );
 
   if ((rows as any[]).length === 0) {
     return jsonResponse({ success: true, updated: 0 });
@@ -58,31 +69,29 @@ export default async function handler(req: Request) {
   }
 
   // action === 'mark-read' — on opère sur les threads (comme Gmail)
-  const threadIds = Array.from(new Set(
-    (rows as any[]).map((r: any) => r.thread_id).filter(Boolean) as string[]
-  ));
-  const results = await Promise.allSettled(
-    threadIds.map((tid: string) => markAsRead(tid))
-  );
-  const succeededThreadIds = new Set(
-    threadIds.filter((_, i) =>
-      results[i].status === 'fulfilled'
-      && (results[i] as PromiseFulfilledResult<boolean>).value === true
-    )
-  );
-  const idsToDelete = (rows as any[])
-    .filter((r: any) => !r.thread_id || succeededThreadIds.has(r.thread_id))
-    .map((r: any) => r.id);
-  const idsToKeep = (rows as any[])
-    .filter((r: any) => r.thread_id && !succeededThreadIds.has(r.thread_id))
-    .map((r: any) => r.id);
+  const threadKey = (r: any): string => r.thread_id || r.gmail_id;
+  const threadIds = Array.from(new Set(rows.map(threadKey)));
+  const succeededThreadIds = new Set<string>();
+  const startedAt = Date.now();
+  let next = 0;
 
+  const worker = async () => {
+    while (next < threadIds.length && Date.now() - startedAt < START_BUDGET_MS) {
+      const tid = threadIds[next++];
+      if (await markAsRead(tid)) succeededThreadIds.add(tid);
+    }
+  };
+  await Promise.all(Array.from({ length: CONCURRENCY }, worker));
+
+  // Seuls les threads confirmés par Gmail sortent de la DB. Les autres gardent leur statut :
+  // toujours visibles, et repris au prochain clic.
+  const idsToDelete = rows
+    .filter((r: any) => succeededThreadIds.has(threadKey(r)))
+    .map((r: any) => r.id);
   if (idsToDelete.length > 0) {
     await db`DELETE FROM emails WHERE id = ANY(${idsToDelete}::uuid[])`;
   }
-  if (idsToKeep.length > 0) {
-    await db`UPDATE emails SET status = 'rejected' WHERE id = ANY(${idsToKeep}::uuid[])`;
-  }
 
-  return jsonResponse({ success: true, updated: (rows as any[]).length });
+  const failed = threadIds.length - succeededThreadIds.size;
+  return jsonResponse({ success: failed === 0, updated: succeededThreadIds.size, failed });
 }

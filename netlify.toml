@@ -26,6 +26,10 @@
 [functions."email-redraft"]
   timeout = 26
 
+# ── Timeout explicite : marquage Gmail thread par thread ──
+[functions."bulk-action"]
+  timeout = 26
+
 # ── Redirections API → Netlify Functions ──
 [[redirects]]
   from   = "/api/manual-poll"

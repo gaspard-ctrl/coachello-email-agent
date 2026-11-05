@@ -581,18 +581,21 @@ export default function Dashboard() {
       return next
     })
     try {
-      const res = await apiPost<{ success: boolean; updated?: number }>(
+      const res = await apiPost<{ success: boolean; updated?: number; failed?: number }>(
         '/bulk-action',
         { action: 'mark-read', classification: 'FAIBLE' },
       )
-      setPollResult(`${res.updated ?? 0} email(s) Faible marqué(s) comme lu(s)`)
-      setTimeout(() => setPollResult(null), 4000)
+      setPollResult(res.failed
+        ? `Erreur : ${res.failed} email(s) Faible non marqué(s), ${res.updated ?? 0} OK. Clique à nouveau pour les reprendre`
+        : `${res.updated ?? 0} email(s) Faible marqué(s) comme lu(s)`)
+      setTimeout(() => setPollResult(null), res.failed ? 8000 : 4000)
     } catch (err) {
       setPollResult(`Erreur : ${err instanceof Error ? err.message : 'inconnue'}`)
-      setTimeout(() => setPollResult(null), 4000)
-      // Re-fetch pour revert l'optimiste si échec
-      refreshAll()
+      setTimeout(() => setPollResult(null), 8000)
     }
+    // Toujours recaler l'affichage sur Gmail : sinon le retrait optimiste masque
+    // les échecs jusqu'au prochain refresh (2 min)
+    await refreshAll()
     setReadingFaible(false)
   }
 
