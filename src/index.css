@@ -71,6 +71,22 @@
 .email-html-body blockquote.expanded::after {
   display: none;
 }
+/* Garde le contenu de l'email dans son cadre : un position:fixed ne peut pas
+   recouvrir l'app, et une table trop large défile au lieu de déborder */
+.email-html-body-full {
+  contain: layout;
+  overflow-x: auto;
+  overflow-y: hidden;
+}
+/* ThreadView : pas de clic pour déplier, le message cité a son propre bouton */
+.email-html-body-full blockquote {
+  max-height: none;
+  overflow: visible;
+  cursor: auto;
+}
+.email-html-body-full blockquote::after {
+  display: none;
+}
 .email-html-body table {
   max-width: 100%;
   border-collapse: collapse;

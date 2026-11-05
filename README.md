@@ -35,6 +35,7 @@ Supabase (PostgreSQL gratuit)
 - **Brouillon Gmail** : enregistre la réponse comme brouillon dans Gmail (pour URGENT/IMPORTANT)
 - **Administration** : gestion du guide de réponses, exemples, et règles de classification
 - **Encodage UTF-8** : sujets non-ASCII correctement encodés (RFC 2047)
+- **Messages cités** : jamais supprimés de l'affichage. Visibles d'office sur le plus ancien message du thread et sur les `Fwd:`/`TR:` (seule trace du message d'origine), derrière « Voir le message cité » ailleurs
 
 ---
 

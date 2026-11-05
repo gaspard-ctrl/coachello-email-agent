@@ -3,7 +3,7 @@
 // récent est ouvert par défaut, les autres collapsés. Détails From/To/Cc à la
 // demande.
 
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import DOMPurify from 'dompurify'
 import { apiGet } from '../lib/api'
 import { decodeHtmlEntities } from '../lib/htmlEntities'
@@ -67,41 +67,60 @@ function isForwardedSubject(subject: string): boolean {
   return /^\s*(Fwd?|FW|TR|Tr)\s*:/i.test(subject ?? '')
 }
 
-// Retire la portion citée ("On X wrote: ..." / blockquote / -----Original-----)
-// puisque le thread complet est déjà affiché message par message en dessous.
+// Sépare la portion citée ("On X wrote: ..." / blockquote / -----Original-----)
+// du message lui-même, sans jamais la jeter : elle fait souvent doublon avec le
+// thread affiché, mais elle peut aussi être la seule trace du message d'origine
+// quand celui-ci n'est pas dans la boîte (notification plateforme, mail transféré).
 // Pour les emails forwardés (subject Fwd:/Fw:/TR:), on garde tout — le contenu
 // "transféré" EST le message que l'utilisateur veut voir.
-function stripQuotedHtml(html: string, isForward = false): string {
-  if (!html || typeof window === 'undefined') return html
-  if (isForward) return html
+function splitQuotedHtml(html: string, isForward = false): { main: string; quoted: string } {
+  if (!html || typeof window === 'undefined' || isForward) return { main: html, quoted: '' }
   const doc = new DOMParser().parseFromString(html, 'text/html')
-
-  doc.querySelectorAll('.gmail_quote, blockquote, .gmail_attr').forEach(n => n.remove())
+  const quoted = doc.createElement('div')
 
   // Outlook : tout ce qui suit le séparateur "divRplyFwdMsg" ou "appendonsend"
-  const removeFollowingSiblings = (el: Element | null) => {
+  const moveFollowingSiblings = (el: Element | null) => {
     if (!el) return
     let node: ChildNode | null = el
     while (node) {
       const next: ChildNode | null = node.nextSibling
-      node.parentNode?.removeChild(node)
+      quoted.appendChild(node)
       node = next
     }
   }
-  removeFollowingSiblings(doc.getElementById('appendonsend'))
-  doc.querySelectorAll('[id^="divRplyFwdMsg"], [id^="OLK_SRC_BODY_SECTION"]').forEach(n => removeFollowingSiblings(n))
+  moveFollowingSiblings(doc.getElementById('appendonsend'))
+  doc.querySelectorAll('[id^="divRplyFwdMsg"], [id^="OLK_SRC_BODY_SECTION"]').forEach(n => {
+    if (doc.body.contains(n)) moveFollowingSiblings(n)
+  })
 
-  return doc.body.innerHTML
+  // Le test évite de sortir un nœud imbriqué de son parent déjà déplacé
+  doc.querySelectorAll('.gmail_quote, blockquote, .gmail_attr').forEach(n => {
+    if (doc.body.contains(n)) quoted.appendChild(n)
+  })
+
+  return { main: doc.body.innerHTML, quoted: quoted.innerHTML }
 }
 
-function stripQuotedText(text: string, isForward = false): string {
-  if (!text) return text
-  if (isForward) return text
-  return text
-    .replace(/\n?On .{5,200} wrote:\s*\n[\s\S]*$/i, '')
-    .replace(/\n?Le .{5,200} a écrit\s*:\s*\n[\s\S]*$/i, '')
-    .replace(/\n?-{3,}\s*(?:Forwarded message|Original Message|Message d'origine|Message transféré).{0,40}-{3,}[\s\S]*$/i, '')
-    .trimEnd()
+function splitQuotedText(text: string, isForward = false): { main: string; quoted: string } {
+  if (!text || isForward) return { main: text, quoted: '' }
+  const idx = text.search(/\n?(?:On .{5,200} wrote:\s*\n|Le .{5,200} a écrit\s*:\s*\n|-{3,}\s*(?:Forwarded message|Original Message|Message d'origine|Message transféré).{0,40}-{3,})/i)
+  if (idx === -1) return { main: text.trimEnd(), quoted: '' }
+  return { main: text.slice(0, idx).trimEnd(), quoted: text.slice(idx).trim() }
+}
+
+// Le HTML est injecté dans la page (pas d'iframe) : un <style> d'email
+// s'appliquerait à toute l'app, d'où son retrait.
+function sanitizeEmailHtml(html: string): string {
+  return DOMPurify.sanitize(html, {
+    FORBID_TAGS: ['script', 'iframe', 'object', 'embed', 'form', 'style'],
+    FORBID_ATTR: ['onerror', 'onclick', 'onload', 'onmouseover'],
+    ADD_ATTR: ['target', 'src', 'alt', 'width', 'height', 'style'],
+    ALLOW_DATA_ATTR: true,
+  })
+}
+
+function hasVisibleContent(html: string): boolean {
+  return /<img\b/i.test(html) || html.replace(/<[^>]*>|&nbsp;/g, '').trim() !== ''
 }
 
 function buildAttachmentUrl(gmailId: string, att: ThreadAttachment, opts: { download?: boolean } = {}): string {
@@ -115,9 +134,10 @@ function buildAttachmentUrl(gmailId: string, att: ThreadAttachment, opts: { down
   return `/api/attachment?${params.toString()}`
 }
 
-function MessageBlock({ msg, initiallyOpen, onPreview, onReply, isActiveReply }: {
+function MessageBlock({ msg, initiallyOpen, isOldest, onPreview, onReply, isActiveReply }: {
   msg: ThreadMessage
   initiallyOpen: boolean
+  isOldest: boolean
   onPreview: (a: { url: string; filename: string; mimeType: string }) => void
   onReply?: (t: ReplyTarget) => void
   isActiveReply?: boolean
@@ -125,16 +145,25 @@ function MessageBlock({ msg, initiallyOpen, onPreview, onReply, isActiveReply }:
   const [open, setOpen] = useState(initiallyOpen)
   const [showDetails, setShowDetails] = useState(false)
   const { name, email } = parseAddress(msg.from)
-  const isForward = isForwardedSubject(msg.subject)
-  const sanitizedHtml = msg.body_html
-    ? DOMPurify.sanitize(stripQuotedHtml(msg.body_html, isForward), {
-        FORBID_TAGS: ['script', 'iframe', 'object', 'embed', 'form'],
-        FORBID_ATTR: ['onerror', 'onclick', 'onload', 'onmouseover'],
-        ADD_ATTR: ['target', 'src', 'alt', 'width', 'height', 'style'],
-        ALLOW_DATA_ATTR: true,
-      })
-    : ''
-  const bodyText = stripQuotedText(msg.body_text, isForward)
+  // Mémoïsé : EmailDetail re-rend le thread à chaque frappe dans le brouillon
+  const { sanitizedHtml, sanitizedQuoted, bodyText, quotedText } = useMemo(() => {
+    const isForward = isForwardedSubject(msg.subject)
+    const html = splitQuotedHtml(msg.body_html, isForward)
+    const text = splitQuotedText(msg.body_text, isForward)
+    const main = html.main ? sanitizeEmailHtml(html.main) : ''
+    const quoted = html.quoted ? sanitizeEmailHtml(html.quoted) : ''
+    return {
+      sanitizedHtml: main,
+      sanitizedQuoted: quoted,
+      bodyText: text.main,
+      // La citation texte ne sert que sans HTML (sinon elle y figure déjà)
+      quotedText: main || quoted ? '' : text.quoted,
+    }
+  }, [msg.subject, msg.body_html, msg.body_text])
+  // Citation ouverte d'office si elle n'est visible nulle part ailleurs (rien
+  // au-dessus dans le thread) ou si le message n'a rien d'autre à montrer.
+  const hasOwnContent = sanitizedHtml ? hasVisibleContent(sanitizedHtml) : !!bodyText?.trim()
+  const [showQuoted, setShowQuoted] = useState(isOldest || !hasOwnContent)
 
   return (
     <div className="border-b border-[#F0EDE8] last:border-b-0">
@@ -177,7 +206,7 @@ function MessageBlock({ msg, initiallyOpen, onPreview, onReply, isActiveReply }:
       {open && (
         <div className="pb-4 pt-1 pl-5 text-[14px] text-[#444] leading-relaxed">
           {sanitizedHtml ? (
-            <div className="email-html-body" dangerouslySetInnerHTML={{ __html: sanitizedHtml }} />
+            <div className="email-html-body email-html-body-full" dangerouslySetInnerHTML={{ __html: sanitizedHtml }} />
           ) : (
             <div className="whitespace-pre-wrap">{bodyText || decodeHtmlEntities(msg.snippet)}</div>
           )}
@@ -248,6 +277,22 @@ function MessageBlock({ msg, initiallyOpen, onPreview, onReply, isActiveReply }:
               })}
             </div>
           )}
+          {/* Après les actions et les pièces jointes : une longue citation ne doit pas les repousser */}
+          {(sanitizedQuoted || quotedText) && (
+            <div className="mt-3">
+              <button
+                onClick={() => setShowQuoted(v => !v)}
+                className="text-[11px] text-[#aaa] hover:text-[#555] underline underline-offset-2 transition-colors"
+              >
+                {showQuoted ? 'Masquer le message cité' : 'Voir le message cité'}
+              </button>
+              {showQuoted && (sanitizedQuoted ? (
+                <div className="mt-2 pl-3 border-l-2 border-[#EDE8E0] email-html-body email-html-body-full" dangerouslySetInnerHTML={{ __html: sanitizedQuoted }} />
+              ) : (
+                <div className="mt-2 pl-3 border-l-2 border-[#EDE8E0] whitespace-pre-wrap text-[#888]">{quotedText}</div>
+              ))}
+            </div>
+          )}
         </div>
       )}
     </div>
@@ -300,7 +345,7 @@ export default function ThreadView({ threadId, latestGmailId, onReply, activeRep
         const isLatest = latestGmailId ? msg.gmail_id === latestGmailId : idx === 0
         const onlyOne = ordered.length === 1
         const initiallyOpen = onlyOne || isLatest
-        return <MessageBlock key={msg.gmail_id} msg={msg} initiallyOpen={initiallyOpen} onPreview={setPreviewAtt} onReply={onReply} isActiveReply={activeReplyGmailId === msg.gmail_id} />
+        return <MessageBlock key={msg.gmail_id} msg={msg} initiallyOpen={initiallyOpen} isOldest={idx === ordered.length - 1} onPreview={setPreviewAtt} onReply={onReply} isActiveReply={activeReplyGmailId === msg.gmail_id} />
       })}
 
       {previewAtt && (
