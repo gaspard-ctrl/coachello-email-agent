@@ -76,6 +76,10 @@ Supabase (PostgreSQL gratuit)
 6. Cliquer "Exchange authorization code for tokens"
 7. Copier le **Refresh token**
 
+**Erreur `invalid_grant` / « Connexion Gmail expirée »** : le refresh token a été révoqué ou a expiré, plus aucun appel Gmail ne passe (inbox vide, compteurs à 0). Refaire les étapes ci-dessus, remplacer `GMAIL_REFRESH_TOKEN` dans Netlify puis **Trigger deploy** (les fonctions ne relisent les variables qu'au déploiement). Causes possibles :
+- Écran de consentement OAuth en **External + Testing** : Google fait expirer le token au bout de **7 jours**. Correctif durable : Google Cloud → APIs & Services → OAuth consent screen → User type **Internal** (compte Workspace coachello.io, pas de vérification Google), ou publier l'app « In production ».
+- Mot de passe de la boîte changé, accès révoqué dans myaccount.google.com/permissions, ou token inutilisé pendant 6 mois.
+
 ---
 
 ### 3. Anthropic — Clé API Claude

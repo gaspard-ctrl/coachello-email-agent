@@ -10,7 +10,7 @@
 // ============================================================
 import type { Config } from '@netlify/functions';
 import { corsHeaders, jsonResponse } from './_db.js';
-import { getGmailClient, listUnreadInbox } from './_gmail.js';
+import { getGmailClient, listUnreadInbox, gmailErrorMessage } from './_gmail.js';
 import { findUnanalyzed } from './_processOne.js';
 import { requireAuth } from './_auth.js';
 
@@ -60,7 +60,7 @@ export default async function handler(req: Request) {
     });
   } catch (err) {
     console.error('[manual-poll] Erreur fatale:', err);
-    return new Response(JSON.stringify({ success: false, error: String(err) }), {
+    return new Response(JSON.stringify({ success: false, error: gmailErrorMessage(err) }), {
       status: 500,
       headers: { ...corsHeaders, 'Content-Type': 'application/json' },
     });

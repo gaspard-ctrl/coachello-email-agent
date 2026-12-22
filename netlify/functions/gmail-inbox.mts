@@ -4,7 +4,7 @@
 // ============================================================
 import type { Config } from '@netlify/functions';
 import { getDb, withCategoryColumn, corsHeaders, jsonResponse, errorResponse } from './_db.js';
-import { getGmailClient, getHeader } from './_gmail.js';
+import { getGmailClient, getHeader, gmailErrorMessage } from './_gmail.js';
 import { requireAuth } from './_auth.js';
 
 interface GmailEmailDTO {
@@ -165,7 +165,7 @@ export default async function handler(req: Request) {
 
   } catch (err) {
     console.error('[gmail-inbox] Erreur:', err);
-    return errorResponse(String(err), 500);
+    return errorResponse(gmailErrorMessage(err), 500);
   }
 }
 

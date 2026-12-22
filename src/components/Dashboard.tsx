@@ -63,6 +63,8 @@ export default function Dashboard() {
   const [lastRefresh, setLastRefresh] = useState<Date>(new Date())
   const [polling, setPolling] = useState(false)
   const [pollResult, setPollResult] = useState<string | null>(null)
+  // Erreur de chargement de l'inbox (ex. connexion Gmail expirée) : reste affichée tant que ça échoue
+  const [inboxError, setInboxError] = useState<string | null>(null)
   const [pollProgress, setPollProgress] = useState<{ done: number; total: number } | null>(null)
   const [unreadCount, setUnreadCount] = useState<number | null>(inboxCache.unreadCount ?? null)
   const [draftCount, setDraftCount] = useState<number>(inboxCache.draftCount ?? 0)
@@ -114,8 +116,10 @@ export default function Dashboard() {
       })
       setNextPageToken(normalData.nextPageToken)
       setLastRefresh(new Date())
+      setInboxError(null)
     } catch (err) {
       console.error('Erreur fetchInbox:', err)
+      setInboxError(err instanceof Error ? err.message : 'Erreur inconnue')
     } finally {
       setLoading(false)
     }
@@ -925,7 +929,13 @@ export default function Dashboard() {
             Traitement {pollProgress.done} / {pollProgress.total}...
           </p>
         )}
-        {pollResult && !polling && (
+        {inboxError && (
+          <p className="text-[11px] text-center mt-2 px-3 py-2 rounded-xl bg-[#FEE9E5] text-[#C23B2A]">
+            Inbox non chargée : {inboxError}
+          </p>
+        )}
+        {/* pas de doublon avec le bandeau inbox quand c'est la même erreur */}
+        {pollResult && !polling && !(inboxError && pollResult.endsWith(inboxError)) && (
           <p className={`text-[11px] text-center mt-2 px-2 py-1 rounded-full ${
             pollResult.startsWith('Erreur') ? 'bg-[#FEE9E5] text-[#C23B2A]' : 'bg-[#EDE8E0] text-[#555]'
           }`}>

@@ -7,7 +7,7 @@
 // ============================================================
 import type { Config } from '@netlify/functions';
 import { getDb, withCategoryColumn, CATEGORY_LABELS, corsHeaders, jsonResponse, errorResponse } from './_db.js';
-import { getGmailClient, extractBody, extractAttachments, getHeader, buildRawEmail, markAsRead, markAsUnread, getThreadHistory } from './_gmail.js';
+import { getGmailClient, extractBody, extractAttachments, getHeader, buildRawEmail, markAsRead, markAsUnread, getThreadHistory, gmailErrorMessage } from './_gmail.js';
 import { classifyAndDraftEmail } from './_claude.js';
 import { requireAuth } from './_auth.js';
 
@@ -251,7 +251,7 @@ export default async function handler(req: Request) {
 
   } catch (err) {
     console.error('[analyze-email] Erreur:', err);
-    return errorResponse(String(err), 500);
+    return errorResponse(gmailErrorMessage(err), 500);
   }
 }
 

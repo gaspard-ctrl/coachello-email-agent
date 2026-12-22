@@ -23,6 +23,22 @@ export function getGmailClient() {
   return _gmail;
 }
 
+// Refresh token Gmail révoqué ou expiré : Google répond `invalid_grant`.
+// Aucun appel Gmail ne passe tant que GMAIL_REFRESH_TOKEN n'est pas régénéré
+// (procédure : README, « Obtenir le Refresh Token »).
+export const GMAIL_AUTH_ERROR =
+  'Connexion Gmail expirée : régénérer GMAIL_REFRESH_TOKEN dans Netlify puis redéployer';
+
+export function isGmailAuthError(err: unknown): boolean {
+  const e = err as { message?: string; response?: { data?: { error?: string } } } | null;
+  return e?.response?.data?.error === 'invalid_grant' || /invalid_grant/.test(e?.message ?? String(err));
+}
+
+// Message d'erreur à renvoyer au dashboard (clair si c'est l'auth Gmail)
+export function gmailErrorMessage(err: unknown): string {
+  return isGmailAuthError(err) ? GMAIL_AUTH_ERROR : String(err);
+}
+
 // Marquer un thread entier comme lu dans Gmail (comme Gmail : on raisonne au niveau thread)
 export async function markAsRead(threadId: string): Promise<boolean> {
   try {
