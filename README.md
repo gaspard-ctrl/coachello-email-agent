@@ -116,7 +116,7 @@ git push -u origin main
 | `GMAIL_ADDRESS`       | Adresse Gmail surveillée (ex: contact@coachello.io)           |
 | `ANTHROPIC_API_KEY`   | `sk-ant-...`                                                  |
 | `URGENT_ALERT_EMAIL`  | Adresse qui reçoit les alertes urgentes (optionnel)           |
-| `VITE_APP_PASSWORD`   | Mot de passe pour accéder au dashboard                        |
+| `APP_PASSWORD`        | Mot de passe du dashboard, vérifié côté serveur (voir Sécurité) |
 
 Après avoir ajouté les variables : **Trigger deploy** → le site est en ligne.
 
@@ -131,7 +131,7 @@ Dans Netlify : Domain Settings → Add custom domain → `agent.coachello.io`
 ## Utilisation au quotidien
 
 ### Dashboard
-- Accéder via l'URL Netlify (mot de passe requis)
+- Accéder via l'URL Netlify (mot de passe requis, session de 30 jours)
 - 4 colonnes Kanban : **Urgent** (rose vif) / **Important** (rose) / **Normal** (rose clair) / **Faible** (rose pâle)
 - Cliquer sur un email pour voir l'original + le brouillon proposé par Claude
 - Actions disponibles :
@@ -158,6 +158,15 @@ Dans Netlify : Domain Settings → Add custom domain → `agent.coachello.io`
 
 ---
 
+## Sécurité
+
+- **Toute l'API exige une session** : `/api/login` vérifie le mot de passe (`APP_PASSWORD`, côté serveur uniquement) et pose un cookie `session` signé (HMAC, HttpOnly, Secure, SameSite=Strict, 30 jours). Chaque fonction appelle `requireAuth(req)` (`netlify/functions/_auth.ts`) et répond 401 sans session valide. Seule exception : le cron `poll-emails-background`.
+- **Changer `APP_PASSWORD`** dans Netlify (puis redéployer) invalide toutes les sessions.
+- Le mot de passe n'est jamais dans le front ni dans le repo (public). Ne jamais préfixer un secret par `VITE_` : Vite l'intègre au JS du site.
+- `VITE_APP_PASSWORD` (ancienne variable, exposée dans l'ancien JS du site) est encore lue en secours si `APP_PASSWORD` est absent : la supprimer une fois `APP_PASSWORD` défini.
+
+---
+
 ## Structure des fichiers
 
 ```
@@ -167,6 +176,8 @@ coachello-email-agent/
 │   ├── _gmail.ts                   ← Helper client Gmail + buildRawEmail (RFC 2047)
 │   ├── _claude.ts                  ← Helper appel Claude (claude-sonnet-4-6)
 │   ├── _processOne.ts              ← Quoi analyser (findUnanalyzed), purge des lus, analyse d'1 email
+│   ├── _auth.ts                    ← Session : cookie signé + requireAuth (appelé par chaque route)
+│   ├── login.mts                   ← POST/GET/DELETE /api/login (connexion, vérif session, déconnexion)
 │   ├── manual-poll.mts             ← Liste des non-lus à analyser (+ compteurs non-lus / brouillons)
 │   ├── analyze-email.mts           ← Analyse Claude d'1 email (appelée par le dashboard)
 │   ├── sync-read.mts               ← Supprime les analyses des emails lus dans Gmail

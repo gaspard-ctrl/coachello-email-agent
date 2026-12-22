@@ -1,23 +1,37 @@
-import { useState } from 'react'
+import { useState, useEffect } from 'react'
 import Dashboard from './components/Dashboard'
 import AdminPanel from './components/AdminPanel'
 
 type View = 'dashboard' | 'admin'
 
-const PASSWORD = import.meta.env.VITE_APP_PASSWORD as string
-
+// Le mot de passe n'est plus dans le front : le serveur le vérifie (/api/login)
+// et pose un cookie de session HttpOnly envoyé avec chaque appel à l'API.
 function LoginScreen({ onLogin }: { onLogin: () => void }) {
-  const [input, setInput]   = useState('')
-  const [error, setError]   = useState(false)
+  const [input, setInput]     = useState('')
+  const [error, setError]     = useState<string | null>(null)
+  const [loading, setLoading] = useState(false)
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
-    if (input === PASSWORD) {
-      sessionStorage.setItem('auth', '1')
-      onLogin()
-    } else {
-      setError(true)
+    if (loading) return
+    setLoading(true)
+    try {
+      const res = await fetch('/api/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ password: input }),
+      })
+      if (res.ok) {
+        onLogin()
+        return
+      }
+      const data = await res.json().catch(() => ({}))
+      setError(res.status === 401 ? 'Mot de passe incorrect' : (data?.error ?? `Erreur ${res.status}`))
       setInput('')
+    } catch {
+      setError('Serveur injoignable')
+    } finally {
+      setLoading(false)
     }
   }
 
@@ -32,16 +46,16 @@ function LoginScreen({ onLogin }: { onLogin: () => void }) {
           <input
             type="password"
             value={input}
-            onChange={e => { setInput(e.target.value); setError(false) }}
+            onChange={e => { setInput(e.target.value); setError(null) }}
             placeholder="Mot de passe"
             autoFocus
             className={`w-full border rounded-xl px-4 py-3 text-sm focus:outline-none focus:ring-2 focus:ring-[#E8452A] ${
               error ? 'border-red-400 bg-red-50' : 'border-[#D8D0C5] bg-white'
             }`}
           />
-          {error && <p className="text-xs text-red-500 -mt-2">Mot de passe incorrect</p>}
-          <button type="submit" className="btn-primary py-3 text-sm font-semibold">
-            Accéder
+          {error && <p className="text-xs text-red-500 -mt-2">{error}</p>}
+          <button type="submit" disabled={loading} className="btn-primary py-3 text-sm font-semibold disabled:opacity-60">
+            {loading ? 'Connexion...' : 'Accéder'}
           </button>
         </form>
       </div>
@@ -51,9 +65,20 @@ function LoginScreen({ onLogin }: { onLogin: () => void }) {
 
 export default function App() {
   const [view, setView]       = useState<View>('dashboard')
-  const [authed, setAuthed]   = useState(() => sessionStorage.getItem('auth') === '1')
+  // null = vérification de la session en cours
+  const [authed, setAuthed]   = useState<boolean | null>(null)
   const [refreshing, setRefreshing] = useState(false)
 
+  useEffect(() => {
+    fetch('/api/login')
+      .then(res => setAuthed(res.ok))
+      .catch(() => setAuthed(false))
+    const onExpired = () => setAuthed(false)
+    window.addEventListener('auth:expired', onExpired)
+    return () => window.removeEventListener('auth:expired', onExpired)
+  }, [])
+
+  if (authed === null) return <div className="min-h-screen bg-[#F5F0EA]" />
   if (!authed) return <LoginScreen onLogin={() => setAuthed(true)} />
 
   const triggerRefresh = () => {

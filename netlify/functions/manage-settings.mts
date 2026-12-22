@@ -3,6 +3,7 @@
 // ============================================================
 import type { Config } from '@netlify/functions';
 import { getDb, corsHeaders, jsonResponse, errorResponse } from './_db.js';
+import { requireAuth } from './_auth.js';
 
 const ALLOWED_MODELS = [
   'claude-opus-5-5',
@@ -26,6 +27,10 @@ export default async function handler(req: Request) {
   if (req.method === 'OPTIONS') {
     return new Response(null, { status: 204, headers: corsHeaders });
   }
+
+  // Toute l'API exige une session (cookie posé par /api/login)
+  const denied = requireAuth(req);
+  if (denied) return denied;
 
   const db = getDb();
   await ensureTable(db);

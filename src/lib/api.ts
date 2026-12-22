@@ -4,13 +4,17 @@
 const BASE = '/api'
 
 export async function apiFetch(path: string, init?: RequestInit): Promise<Response> {
-  return fetch(`${BASE}${path}`, {
+  const res = await fetch(`${BASE}${path}`, {
     ...init,
     headers: {
       'Content-Type': 'application/json',
       ...(init?.headers ?? {}),
     },
   })
+  // Session expirée ou absente : App réaffiche l'écran de connexion.
+  // (Le dashboard appelle l'API toutes les 2 min, donc une expiration est vue vite.)
+  if (res.status === 401) window.dispatchEvent(new Event('auth:expired'))
+  return res
 }
 
 export async function apiGet<T = any>(path: string): Promise<T> {

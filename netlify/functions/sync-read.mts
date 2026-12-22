@@ -9,11 +9,16 @@ import type { Config } from '@netlify/functions';
 import { corsHeaders, jsonResponse } from './_db.js';
 import { listUnreadInbox } from './_gmail.js';
 import { purgeReadPending } from './_processOne.js';
+import { requireAuth } from './_auth.js';
 
 export default async function handler(req: Request) {
   if (req.method === 'OPTIONS') {
     return new Response(null, { status: 204, headers: corsHeaders });
   }
+
+  // Toute l'API exige une session (cookie posé par /api/login)
+  const denied = requireAuth(req);
+  if (denied) return denied;
 
   try {
     // Si Gmail échoue, on sort en erreur AVANT toute suppression

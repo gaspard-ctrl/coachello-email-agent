@@ -3,6 +3,7 @@
 // ============================================================
 import type { Config } from '@netlify/functions';
 import { getDb, corsHeaders, jsonResponse } from './_db.js';
+import { requireAuth } from './_auth.js';
 
 // Tarifs Anthropic (USD / 1M tokens). Doit rester synchro avec _claude.ts
 const PRICING: Record<string, { input: number; output: number }> = {
@@ -17,6 +18,10 @@ export default async function handler(req: Request) {
   if (req.method === 'OPTIONS') {
     return new Response(null, { status: 204, headers: corsHeaders });
   }
+
+  // Toute l'API exige une session (cookie posé par /api/login)
+  const denied = requireAuth(req);
+  if (denied) return denied;
   if (req.method !== 'GET') {
     return jsonResponse({ error: 'Méthode non autorisée' }, 405);
   }

@@ -6,11 +6,16 @@ import type { Config } from '@netlify/functions';
 import { getDb, corsHeaders, jsonResponse, errorResponse } from './_db.js';
 import { getGmailClient, buildRawEmail, markAsRead, type OutgoingAttachment } from './_gmail.js';
 import { composeEmail } from './_claude.js';
+import { requireAuth } from './_auth.js';
 
 export default async function handler(req: Request) {
   if (req.method === 'OPTIONS') {
     return new Response(null, { status: 204, headers: corsHeaders });
   }
+
+  // Toute l'API exige une session (cookie posé par /api/login)
+  const denied = requireAuth(req);
+  if (denied) return denied;
 
   if (req.method !== 'POST') {
     return errorResponse('Méthode non autorisée', 405);

@@ -1,3 +1,11 @@
+# ── Variables d'environnement ──
+# Les secrets ne vont JAMAIS ici (fichier commité, repo public) : ils se règlent dans
+# Netlify > Site configuration > Environment variables (ou `netlify env:set NOM valeur`).
+# APP_PASSWORD : mot de passe du dashboard, vérifié côté serveur (/api/login) et exigé
+#   par toute l'API. Le changer déconnecte tout le monde. Remplace VITE_APP_PASSWORD,
+#   qui était lisible dans le JS du site (encore lu en secours tant qu'APP_PASSWORD manque).
+# Autres : DATABASE_URL, GMAIL_*, ANTHROPIC_API_KEY, URGENT_ALERT_EMAIL (voir README).
+
 [build]
   command   = "npm run build"
   publish   = "dist"

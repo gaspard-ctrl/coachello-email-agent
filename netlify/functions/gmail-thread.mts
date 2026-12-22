@@ -5,6 +5,7 @@
 import type { Config } from '@netlify/functions';
 import { corsHeaders, jsonResponse, errorResponse } from './_db.js';
 import { getGmailClient, getHeader, extractBody, extractAttachments } from './_gmail.js';
+import { requireAuth } from './_auth.js';
 
 interface ThreadAttachment {
   filename: string;
@@ -33,6 +34,10 @@ export default async function handler(req: Request) {
   if (req.method === 'OPTIONS') {
     return new Response(null, { status: 204, headers: corsHeaders });
   }
+
+  // Toute l'API exige une session (cookie posé par /api/login)
+  const denied = requireAuth(req);
+  if (denied) return denied;
   if (req.method !== 'GET') {
     return errorResponse('Méthode non autorisée', 405);
   }
