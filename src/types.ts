@@ -87,8 +87,12 @@ export interface Rule {
   created_at: string;
 }
 
+export const CLASSIFICATIONS: Classification[] = ['URGENT', 'IMPORTANT', 'NORMAL', 'FAIBLE'];
+
 export const CLASSIFICATION_CONFIG: Record<Classification, {
   label: string;
+  /** Pastille de couleur (menus déroulants). */
+  dot: string;
   color: string;
   bg: string;
   border: string;
@@ -96,6 +100,7 @@ export const CLASSIFICATION_CONFIG: Record<Classification, {
 }> = {
   URGENT: {
     label:  'Urgent',
+    dot:    'bg-[#F0024F]',
     color:  'text-white',
     bg:     'bg-[#F0024F]',
     border: 'border-[#F0024F]',
@@ -103,6 +108,7 @@ export const CLASSIFICATION_CONFIG: Record<Classification, {
   },
   IMPORTANT: {
     label:  'Important',
+    dot:    'bg-[#F768A8]',
     color:  'text-white',
     bg:     'bg-[#F768A8]',
     border: 'border-[#F768A8]',
@@ -110,6 +116,7 @@ export const CLASSIFICATION_CONFIG: Record<Classification, {
   },
   NORMAL: {
     label:  'Normal',
+    dot:    'bg-[#FBBED7]',
     color:  'text-[#A5002E]',
     bg:     'bg-[#FBBED7]',
     border: 'border-[#FBBED7]',
@@ -117,6 +124,7 @@ export const CLASSIFICATION_CONFIG: Record<Classification, {
   },
   FAIBLE: {
     label:  'Faible',
+    dot:    'bg-[#FDE8F2] border border-[#C8A0BE]',
     color:  'text-[#C8A0BE]',
     bg:     'bg-[#FDE8F2]',
     border: 'border-[#FDE8F2]',

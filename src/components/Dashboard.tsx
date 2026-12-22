@@ -3,8 +3,9 @@ import { createPortal } from 'react-dom'
 import type { Email, GmailEmail, Classification, Category } from '../types'
 import { CATEGORIES, CATEGORY_CONFIG } from '../types'
 import EmailList from './EmailList'
-import EmailDetail from './EmailDetail'
+import EmailDetail, { type LabelPatch } from './EmailDetail'
 import ComposeEmail from './ComposeEmail'
+import Dropdown, { type DropdownOption } from './Dropdown'
 import { apiGet, apiPost, apiFetch } from '../lib/api'
 import { inboxCache } from '../lib/inboxCache'
 
@@ -30,7 +31,8 @@ class ModalErrorBoundary extends Component<
   }
 }
 
-type Filter = 'all' | 'unread' | Classification | Category | 'unanalyzed' | 'sent'
+type Filter = 'all' | 'unread' | Classification | 'unanalyzed' | 'sent'
+type CategoryFilter = 'ALL' | Category
 
 const FILTERS: { key: Filter; label: string; dot?: string }[] = [
   { key: 'all',         label: 'Tous' },
@@ -43,12 +45,6 @@ const FILTERS: { key: Filter; label: string; dot?: string }[] = [
   { key: 'sent',        label: 'Envoyés',   dot: 'bg-[#D8E0D5] border border-[#9BB59F]' },
 ]
 
-// Filtres par catégorie (thème), affichés sous les filtres de priorité
-const CATEGORY_FILTERS: { key: Category; label: string; dot: string }[] =
-  CATEGORIES.map(c => ({ key: c, label: CATEGORY_CONFIG[c].label, dot: CATEGORY_CONFIG[c].dot }))
-
-const isCategory = (f: Filter): f is Category => (CATEGORIES as string[]).includes(f)
-
 export default function Dashboard() {
   // Inbox Gmail (toutes les lignes — analysées ou non)
   const [gmailEmails, setGmailEmails] = useState<GmailEmail[]>(inboxCache.gmailEmails ?? [])
@@ -57,6 +53,8 @@ export default function Dashboard() {
   const [nextPageToken, setNextPageToken] = useState<string | null>(inboxCache.nextPageToken ?? null)
 
   const [filter, setFilter] = useState<Filter>('all')
+  // Filtre catégorie (dropdown) : se combine avec le filtre de gauche (ex. Urgent + Bug)
+  const [categoryFilter, setCategoryFilter] = useState<CategoryFilter>('ALL')
   const [selectedEmail, setSelectedEmail] = useState<Email | null>(null)
   const [analyzing, setAnalyzing] = useState(false)
 
@@ -289,14 +287,20 @@ export default function Dashboard() {
     })
   }, [gmailEmails, analyzedByGmailId])
 
+  // Threads de la catégorie choisie dans le dropdown (null = toutes les catégories)
+  const categoryThreads = useMemo(() => {
+    if (categoryFilter === 'ALL') return null
+    return new Set(
+      enrichedInbox.filter(e => e.is_analyzed && e.category === categoryFilter).map(e => e.thread_id || e.gmail_id),
+    )
+  }, [enrichedInbox, categoryFilter])
+
   const counts = useMemo(() => {
     // Tous les compteurs comptent des THREADS uniques (pas des messages),
     // et chaque compteur reflète exactement la liste affichée quand on clique
-    // sur le filtre correspondant.
-    const c: Record<Filter, number> = {
-      all: 0, unread: 0, URGENT: 0, IMPORTANT: 0, NORMAL: 0, FAIBLE: 0, unanalyzed: 0, sent: 0,
-      RECRUTEMENT_COACH: 0, BUG: 0, COMMERCIAL: 0, FACTURATION: 0, MODIFICATION_SEANCE: 0,
-    }
+    // sur le filtre correspondant, catégorie du dropdown comprise (Urgent + Bug).
+    const c: Record<Filter, number> = { all: 0, unread: 0, URGENT: 0, IMPORTANT: 0, NORMAL: 0, FAIBLE: 0, unanalyzed: 0, sent: 0 }
+    const inCategory = (e: GmailEmail) => !categoryThreads || categoryThreads.has(e.thread_id || e.gmail_id)
 
     // Classifications → uniquement les emails analysés ET non-lus dans Gmail.
     // Source : enrichedInbox (qui contient l'état is_unread à jour depuis Gmail).
@@ -305,7 +309,7 @@ export default function Dashboard() {
       URGENT: new Set(), IMPORTANT: new Set(), NORMAL: new Set(), FAIBLE: new Set(),
     }
     for (const e of enrichedInbox) {
-      if (!e.is_analyzed || !e.is_unread || !e.classification) continue
+      if (!e.is_analyzed || !e.is_unread || !e.classification || !inCategory(e)) continue
       const tid = e.thread_id || e.gmail_id
       threadsByClass[e.classification].add(tid)
     }
@@ -314,19 +318,12 @@ export default function Dashboard() {
     c.NORMAL = threadsByClass.NORMAL.size
     c.FAIBLE = threadsByClass.FAIBLE.size
 
-    // Catégories → même règle : threads analysés ET non-lus
-    const threadsByCategory = new Map<Category, Set<string>>(CATEGORIES.map(k => [k, new Set<string>()]))
-    for (const e of enrichedInbox) {
-      if (!e.is_analyzed || !e.is_unread || !e.category) continue
-      threadsByCategory.get(e.category)?.add(e.thread_id || e.gmail_id)
-    }
-    for (const k of CATEGORIES) c[k] = threadsByCategory.get(k)?.size ?? 0
-
     // all / unread / unanalyzed → source = page Gmail courante (enrichedInbox).
     const allThreads = new Set<string>()
     const unreadThreads = new Set<string>()
     const unanalyzedThreads = new Set<string>()
     for (const e of enrichedInbox) {
+      if (!inCategory(e)) continue
       const tid = e.thread_id || e.gmail_id
       allThreads.add(tid)
       if (e.is_unread) unreadThreads.add(tid)
@@ -336,15 +333,24 @@ export default function Dashboard() {
     c.unread = unreadThreads.size
     c.unanalyzed = unanalyzedThreads.size
 
-    // Envoyés → threads uniques dans la liste sent
+    // Envoyés → threads uniques dans la liste sent (pas de catégorie sur les envois)
     const sentThreads = new Set<string>()
     for (const e of sentEmails) sentThreads.add(e.thread_id || e.gmail_id)
     c.sent = sentThreads.size
 
     return c
-  }, [enrichedInbox, analyzedEmails, sentEmails])
+  }, [enrichedInbox, sentEmails, categoryThreads])
 
-  const filteredEmails = useMemo(() => {
+  // « Read Faible » lit TOUS les Faible non lus (côté serveur, sans tenir compte
+  // de la catégorie) : son compteur reste donc global.
+  const faibleTotal = useMemo(() => new Set(
+    enrichedInbox
+      .filter(e => e.is_analyzed && e.is_unread && e.classification === 'FAIBLE')
+      .map(e => e.thread_id || e.gmail_id),
+  ).size, [enrichedInbox])
+
+  // Liste du filtre de gauche (priorité / non lues / ...), avant le filtre catégorie
+  const baseList = useMemo(() => {
     let list: GmailEmail[]
     if (filter === 'all') {
       // Page Gmail courante uniquement
@@ -358,15 +364,40 @@ export default function Dashboard() {
     } else if (filter === 'sent') {
       // Derniers envois Gmail
       list = sentEmails
-    } else if (isCategory(filter)) {
-      // Filtre par catégorie → mêmes règles que les priorités (analysés ET non-lus)
-      list = enrichedInbox.filter(e => e.is_analyzed && e.is_unread && e.category === filter)
     } else {
       // Filtre par classification → uniquement les emails analysés ET non-lus
       // dans la page Gmail courante. Les emails analysés déjà lus n'apparaissent
       // plus dans leur catégorie (cohérent avec les compteurs).
       list = enrichedInbox.filter(e => e.is_analyzed && e.is_unread && e.classification === filter)
     }
+    return list
+  }, [enrichedInbox, sentEmails, filter])
+
+  // Pas de catégorie sur les envois : le dropdown est désactivé et ignoré
+  const categoryActive = categoryFilter !== 'ALL' && filter !== 'sent'
+
+  // Compteurs du dropdown : threads de chaque catégorie DANS la liste de gauche courante
+  const categoryCounts = useMemo(() => {
+    const sets = new Map<Category, Set<string>>(CATEGORIES.map(k => [k, new Set<string>()]))
+    for (const e of baseList) {
+      if (e.is_analyzed && e.category) sets.get(e.category)?.add(e.thread_id || e.gmail_id)
+    }
+    return new Map(CATEGORIES.map(k => [k, sets.get(k)?.size ?? 0]))
+  }, [baseList])
+
+  const categoryOptions = useMemo<DropdownOption<CategoryFilter>[]>(() => [
+    { value: 'ALL', label: 'Toutes les catégories' },
+    ...CATEGORIES.map(c => ({
+      value: c, label: CATEGORY_CONFIG[c].label, dot: CATEGORY_CONFIG[c].dot, square: true,
+      count: categoryCounts.get(c) ?? 0,
+    })),
+  ], [categoryCounts])
+
+  const filteredEmails = useMemo(() => {
+    // Filtre catégorie : on garde les threads dont un message analysé a la catégorie
+    const list = categoryActive && categoryThreads
+      ? baseList.filter(e => categoryThreads.has(e.thread_id || e.gmail_id))
+      : baseList
 
     // Regroupement par thread_id : on garde le message le plus récent comme
     // représentant, on note le total et on marque non-lu si au moins un est non-lu.
@@ -396,7 +427,7 @@ export default function Dashboard() {
     }
     grouped.sort((a, b) => new Date(b.received_at).getTime() - new Date(a.received_at).getTime())
     return grouped
-  }, [enrichedInbox, sentEmails, analyzedEmails, filter])
+  }, [baseList, categoryActive, categoryThreads])
 
   // ─────────────────────────────────────────────────────────────
   // Actions
@@ -520,6 +551,17 @@ export default function Dashboard() {
     setComposing(true)
   }
 
+  // Priorité / catégorie changées à la main dans le détail : maj locale immédiate
+  // (la DB est mise à jour par EmailDetail, annulée ici en cas d'échec).
+  const handleLabelsChange = useCallback((gmailId: string, patch: LabelPatch) => {
+    setAnalyzedEmails(prev => {
+      const next = prev.map(e => e.gmail_id === gmailId ? { ...e, ...patch } : e)
+      inboxCache.analyzedEmails = next
+      return next
+    })
+    setSelectedEmail(prev => prev && prev.gmail_id === gmailId ? { ...prev, ...patch } : prev)
+  }, [])
+
   const handleAction = () => {
     const emailId = selectedEmail?.id
     setSelectedEmail(null)
@@ -589,7 +631,7 @@ export default function Dashboard() {
 
   const [readingFaible, setReadingFaible] = useState(false)
   const handleReadFaible = async () => {
-    const n = counts.FAIBLE
+    const n = faibleTotal
     if (n === 0 || readingFaible) return
     if (!window.confirm(`Marquer ${n} email${n > 1 ? 's' : ''} "Faible" comme lu${n > 1 ? 's' : ''} ?\n\nLes messages restent dans Gmail mais sortent de l'inbox (label UNREAD retiré) et sont retirés du dashboard.`)) {
       return
@@ -686,28 +728,6 @@ export default function Dashboard() {
             )
           })}
           <div className="w-6 h-px bg-[#D8D0C5] my-1" />
-          {CATEGORY_FILTERS.map(f => {
-            const active = filter === f.key
-            const count = counts[f.key]
-            return (
-              <button
-                key={f.key}
-                onClick={() => setFilter(f.key)}
-                title={count > 0 ? `${f.label} (${count})` : f.label}
-                className={`relative w-9 h-9 rounded-full flex items-center justify-center transition-all ${
-                  active ? 'ring-2 ring-[#F0024F] ring-offset-2 ring-offset-[#F5F0EA]' : 'hover:bg-[#F0EDE8]'
-                }`}
-              >
-                <span className={`w-3 h-3 rounded-sm ${f.dot}`} />
-                {count > 0 && (
-                  <span className="absolute -top-0.5 -right-0.5 min-w-[16px] h-4 px-1 bg-[#1a1a1a] text-white text-[9px] font-bold rounded-full flex items-center justify-center">
-                    {count > 99 ? '99+' : count}
-                  </span>
-                )}
-              </button>
-            )
-          })}
-          <div className="w-6 h-px bg-[#D8D0C5] my-1" />
           <button
             onClick={() => setComposing(true)}
             title="Nouveau mail"
@@ -732,8 +752,20 @@ export default function Dashboard() {
 
       {/* ── Sidebar gauche (large) : filtres + boutons quand aucun email ouvert ── */}
       <aside className={`w-56 flex-shrink-0 flex-col gap-1.5 ${selectedEmail ? 'hidden' : 'flex'}`}>
-        <div className="text-[10px] uppercase tracking-widest font-bold text-[#aaa] px-2 mb-1">
-          Filtres
+        <div className="flex items-center justify-between gap-2 px-2 mb-1">
+          <span className="text-[10px] uppercase tracking-widest font-bold text-[#aaa]">Filtres</span>
+          {categoryFilter !== 'ALL' && (
+            <button
+              onClick={() => setCategoryFilter('ALL')}
+              title="Compteurs limités à cette catégorie. Cliquer pour revenir à toutes les catégories"
+              className={`inline-flex items-center gap-1 text-[10px] font-semibold px-2 py-0.5 rounded-full ${CATEGORY_CONFIG[categoryFilter].badge}`}
+            >
+              {CATEGORY_CONFIG[categoryFilter].short}
+              <svg className="w-2.5 h-2.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={3} d="M6 18L18 6M6 6l12 12" />
+              </svg>
+            </button>
+          )}
         </div>
         {FILTERS.map(f => {
           const active = filter === f.key
@@ -764,35 +796,6 @@ export default function Dashboard() {
           )
         })}
 
-        <div className="text-[10px] uppercase tracking-widest font-bold text-[#aaa] px-2 mt-4 mb-1">
-          Catégories
-        </div>
-        {CATEGORY_FILTERS.map(f => {
-          const active = filter === f.key
-          const count = counts[f.key]
-          return (
-            <button
-              key={f.key}
-              onClick={() => setFilter(f.key)}
-              className={`flex items-center justify-between px-3 py-2 rounded-xl text-sm transition-colors ${
-                active
-                  ? 'bg-[#F0024F] text-white font-semibold shadow-sm'
-                  : 'text-[#555] hover:bg-[#F0EDE8]'
-              }`}
-            >
-              <span className="flex items-center gap-2 min-w-0">
-                <span className={`w-2.5 h-2.5 rounded-sm flex-shrink-0 ${f.dot}`} />
-                <span className="truncate">{f.label}</span>
-              </span>
-              <span className={`text-[11px] font-bold px-2 py-0.5 rounded-full flex-shrink-0 ${
-                active ? 'bg-white/30 text-white' : 'bg-[#EDE8E0] text-[#888]'
-              }`}>
-                {count}
-              </span>
-            </button>
-          )
-        })}
-
         <div className="mt-6 px-2 flex flex-col gap-2">
           <button
             onClick={() => setComposing(true)}
@@ -812,7 +815,7 @@ export default function Dashboard() {
               </span>
             ) : 'Analyser tous les non lus'}
           </button>
-          {counts.FAIBLE > 0 && (
+          {faibleTotal > 0 && (
             <button
               onClick={handleReadFaible}
               disabled={readingFaible}
@@ -829,7 +832,7 @@ export default function Dashboard() {
                   <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.8}>
                     <path strokeLinecap="round" strokeLinejoin="round" d="M3 8l9 6 9-6M3 8v10a2 2 0 002 2h14a2 2 0 002-2V8M3 8l9-5 9 5" />
                   </svg>
-                  Read Faible ({counts.FAIBLE})
+                  Read Faible ({faibleTotal})
                 </>
               )}
             </button>
@@ -876,33 +879,55 @@ export default function Dashboard() {
         >
           {/* Barre de recherche Gmail (transverse à toutes les pages) */}
           <div className="flex-shrink-0 px-3 py-2 border-b border-[#EDE8E0] bg-white">
-            <form
-              onSubmit={e => { e.preventDefault(); setSearch(searchInput.trim()) }}
-              className="flex items-center gap-1.5 bg-[#F5F0EA] rounded-full px-3 py-1.5 focus-within:bg-white focus-within:ring-2 focus-within:ring-[#E8452A]"
-            >
-              <svg className="w-4 h-4 text-[#888] flex-shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M21 21l-4.35-4.35M11 19a8 8 0 100-16 8 8 0 000 16z" />
-              </svg>
-              <input
-                type="text"
-                value={searchInput}
-                onChange={e => setSearchInput(e.target.value)}
-                placeholder="Rechercher dans Gmail (toutes les pages)..."
-                className="flex-1 min-w-0 bg-transparent text-[13px] focus:outline-none placeholder:text-[#aaa]"
+            <div className="flex items-center gap-2">
+              <form
+                onSubmit={e => { e.preventDefault(); setSearch(searchInput.trim()) }}
+                className="flex-1 min-w-0 flex items-center gap-1.5 bg-[#F5F0EA] rounded-full px-3 py-1.5 focus-within:bg-white focus-within:ring-2 focus-within:ring-[#E8452A]"
+              >
+                <svg className="w-4 h-4 text-[#888] flex-shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M21 21l-4.35-4.35M11 19a8 8 0 100-16 8 8 0 000 16z" />
+                </svg>
+                <input
+                  type="text"
+                  value={searchInput}
+                  onChange={e => setSearchInput(e.target.value)}
+                  placeholder="Rechercher dans Gmail (toutes les pages)..."
+                  className="flex-1 min-w-0 bg-transparent text-[13px] focus:outline-none placeholder:text-[#aaa]"
+                />
+                {search && (
+                  <button
+                    type="button"
+                    onClick={() => { setSearchInput(''); setSearch('') }}
+                    className="text-[#aaa] hover:text-[#E8452A] flex-shrink-0 p-0.5"
+                    title="Effacer la recherche"
+                  >
+                    <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M6 18L18 6M6 6l12 12" />
+                    </svg>
+                  </button>
+                )}
+              </form>
+              <Dropdown
+                value={categoryFilter}
+                options={categoryOptions}
+                onChange={setCategoryFilter}
+                align="right"
+                heading="Filtrer par catégorie"
+                disabled={filter === 'sent'}
+                title={filter === 'sent' ? 'Pas de catégorie sur les envois' : 'Filtrer par catégorie'}
+                triggerClassName={`gap-1.5 rounded-full px-3 py-1.5 text-[12.5px] font-medium ${
+                  categoryActive
+                    ? CATEGORY_CONFIG[categoryFilter as Category].badge
+                    : 'bg-[#F5F0EA] text-[#555] hover:bg-[#EDE8E0]'
+                }`}
+                trigger={categoryActive ? (
+                  <>
+                    <span className={`w-2 h-2 rounded-sm ${CATEGORY_CONFIG[categoryFilter as Category].dot}`} />
+                    {CATEGORY_CONFIG[categoryFilter as Category].short}
+                  </>
+                ) : 'Catégorie'}
               />
-              {search && (
-                <button
-                  type="button"
-                  onClick={() => { setSearchInput(''); setSearch('') }}
-                  className="text-[#aaa] hover:text-[#E8452A] flex-shrink-0 p-0.5"
-                  title="Effacer la recherche"
-                >
-                  <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M6 18L18 6M6 6l12 12" />
-                  </svg>
-                </button>
-              )}
-            </form>
+            </div>
             {search && (
               <p className="text-[10.5px] text-[#888] mt-1 px-2">
                 Recherche : « <span className="font-medium text-[#555]">{search}</span> » — résultats sur l'ensemble de Gmail
@@ -934,6 +959,7 @@ export default function Dashboard() {
               analyzing={analyzing}
               onAnalyze={selectedEmail.id.startsWith('tmp-') ? runAnalysis : undefined}
               onForward={handleForward}
+              onLabelsChange={handleLabelsChange}
               inline
             />
           </ModalErrorBoundary>

@@ -1,12 +1,17 @@
 // ============================================================
 // POST /api/emails/:id/:action
-// Actions : lock | unlock | validate | reject
+// Actions : lock | unlock | validate | reject | report | draft | labels | ask
 // ============================================================
 import type { Config } from '@netlify/functions';
-import { getDb, corsHeaders, jsonResponse, errorResponse } from './_db.js';
+import {
+  getDb, corsHeaders, jsonResponse, errorResponse,
+  withCategoryColumn, CATEGORY_LABELS, type Classification,
+} from './_db.js';
 import { getGmailClient, buildRawEmail, markAsRead, type OutgoingAttachment } from './_gmail.js';
 import { askClarifyingQuestions } from './_claude.js';
 import { requireAuth } from './_auth.js';
+
+const CLASSIFICATIONS: Classification[] = ['URGENT', 'IMPORTANT', 'NORMAL', 'FAIBLE'];
 
 // Extraire l'adresse email d'une entrée "Nom <email>" ou "email"
 function extractEmail(addr: string): string {
@@ -318,6 +323,33 @@ export default async function handler(req: Request) {
         }
       }
       return jsonResponse({ success: true, action: 'draft_saved' });
+    }
+
+    // ──────────────────────────────────────────────────
+    // ACTION : labels (changement manuel de priorité et/ou de catégorie)
+    // Body : { classification?: 'URGENT'|..., category?: 'BUG'|...|null }
+    // ──────────────────────────────────────────────────
+    if (action === 'labels') {
+      if (isTmp) return errorResponse("Email non analysé : lance l'analyse avant de changer sa priorité", 400);
+      const { classification, category } = body as { classification?: string; category?: string | null };
+      const patch: { classification?: Classification; category?: string | null } = {};
+      if (classification !== undefined) {
+        if (!CLASSIFICATIONS.includes(classification as Classification)) return errorResponse('Priorité invalide', 400);
+        patch.classification = classification as Classification;
+      }
+      if (category !== undefined) {
+        if (category !== null && !(category in CATEGORY_LABELS)) return errorResponse('Catégorie invalide', 400);
+        patch.category = category;
+      }
+      const keys = Object.keys(patch) as (keyof typeof patch)[];
+      if (keys.length === 0) return errorResponse('classification ou category requis', 400);
+
+      const rows = await withCategoryColumn(() => db`
+        UPDATE emails SET ${db(patch, keys)}
+        WHERE id = ${emailId}
+        RETURNING classification, category
+      `);
+      return jsonResponse({ success: true, ...(rows[0] ?? {}) });
     }
 
     // ──────────────────────────────────────────────────

@@ -23,7 +23,8 @@ Supabase (PostgreSQL gratuit)
 ## Fonctionnalités
 
 - **Classification automatique** : chaque email reçu est classé par Claude (Urgent / Important / Normal / Faible)
-- **Catégorie** : en plus de la priorité, Claude donne le thème de l'email : Recrutement de coach, Bug, Commercial (démarchage/pub souvent Faible), Facturation, Modification de séance (annuler/décaler une séance), ou aucune. Filtres « Catégories » dans la barre latérale, badge dans la liste et le détail, catégorie rappelée dans l'alerte URGENT. Colonne `emails.category` (ajoutée automatiquement si la base n'est pas migrée). Les emails analysés avant l'ajout n'ont pas de catégorie
+- **Catégorie** : en plus de la priorité, Claude donne le thème de l'email : Recrutement de coach, Bug, Commercial (démarchage/pub souvent Faible), Facturation, Modification de séance (annuler/décaler une séance), ou aucune. Filtre par catégorie : menu déroulant « Catégorie » à droite de la barre de recherche, combinable avec le filtre de gauche (ex. Urgent + Bug). Les deux se répondent : les nombres du menu suivent le filtre de gauche, et les compteurs de gauche se limitent à la catégorie choisie (rappelée en haut des filtres, sauf « Read Faible » qui reste global). Badge dans la liste (entre le point non lu et l'expéditeur) et le détail, catégorie rappelée dans l'alerte URGENT. Colonne `emails.category` (ajoutée automatiquement si la base n'est pas migrée). Les emails analysés avant l'ajout n'ont pas de catégorie
+- **Correction manuelle** : dans le détail d'un email analysé, les pastilles priorité et catégorie sont des menus déroulants. Le changement est enregistré en base (`POST /api/emails/:id/labels`) et mis à jour tout de suite dans la liste et les compteurs. Il n'apprend rien à Claude (pour un expéditeur récurrent, créer une règle dans Admin > Règles)
 - **Modèle Claude** : choix dans Admin > Modèle : Opus 5.5 (défaut code), Sonnet 5.5, Haiku 5.5, + anciens Sonnet 4.6 / Haiku 4.5
 - **Brouillon de réponse** : Claude rédige un brouillon basé sur le guide de réponses et les exemples
 - **Dashboard Kanban** : 4 colonnes par priorité, palette rose Coachello (#F0024F)
@@ -183,7 +184,7 @@ coachello-email-agent/
 │   ├── sync-read.mts               ← Supprime les analyses des emails lus dans Gmail
 │   ├── poll-emails-background.mts  ← Cron horaire : analyse les non-lus restants
 │   ├── get-emails.mts              ← GET /api/emails
-│   ├── email-action.mts            ← POST /api/emails/:id/:action
+│   ├── email-action.mts            ← POST /api/emails/:id/:action (lock, validate, draft, reject, report, labels, ask)
 │   ├── email-redraft-background.mts ← Background function pour redraft Claude
 │   ├── bulk-action.mts             ← POST /api/bulk-action (mark all as read)
 │   ├── upload-guide.mts            ← GET/POST /api/guide
@@ -197,7 +198,8 @@ coachello-email-agent/
 │   └── components/
 │       ├── Dashboard.tsx            ← Kanban 4 colonnes + polling
 │       ├── EmailCard.tsx            ← Carte email avec bordure colorée
-│       ├── EmailDetail.tsx          ← Modal détail + actions + redraft
+│       ├── EmailDetail.tsx          ← Modal détail + actions + redraft + priorité/catégorie modifiables
+│       ├── Dropdown.tsx             ← Menu déroulant (filtre catégorie, priorité/catégorie d'un email)
 │       └── AdminPanel.tsx           ← Guide + Exemples + Règles
 ├── public/
 │   ├── logo-coachello.png

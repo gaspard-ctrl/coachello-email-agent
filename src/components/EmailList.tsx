@@ -79,9 +79,16 @@ export default function EmailList({
     )
   }
 
+  // Colonne catégorie (entre le point non-lu et l'expéditeur) : largeur fixe pour
+  // garder les noms alignés, affichée seulement si au moins un email en a une.
+  const showCategoryCol = emails.some(e => e.folder === 'inbox' && e.is_analyzed && e.category && CATEGORY_CONFIG[e.category])
+
   return (
     <div className="flex flex-col">
       {emails.map((email) => {
+        const categoryConf = email.folder === 'inbox' && email.is_analyzed && email.category
+          ? CATEGORY_CONFIG[email.category]
+          : undefined
         const isSelected = selectedIds?.has(email.gmail_id)
         const prefix = displayPrefix(email)
         const name = displayName(email)
@@ -130,6 +137,24 @@ export default function EmailList({
               )}
             </div>
 
+            {/* Catégorie (thème) */}
+            {showCategoryCol && (
+              <div className={`flex-shrink-0 flex items-center ${compact ? 'w-2' : 'w-[88px]'}`}>
+                {categoryConf && (
+                  compact ? (
+                    <span title={categoryConf.label} className={`w-2 h-2 rounded-full ${categoryConf.dot}`} />
+                  ) : (
+                    <span
+                      title={categoryConf.label}
+                      className={`max-w-full truncate text-[10px] font-semibold px-2 py-0.5 rounded-full ${categoryConf.badge}`}
+                    >
+                      {categoryConf.short}
+                    </span>
+                  )
+                )}
+              </div>
+            )}
+
             {/* Contenu */}
             <div className="flex-1 min-w-0 flex flex-col md:flex-row md:items-center md:gap-2">
               <div className="flex items-center justify-between md:contents">
@@ -157,24 +182,9 @@ export default function EmailList({
               </div>
             </div>
 
-            {/* Badges : catégorie (thème) + priorité */}
+            {/* Badge priorité */}
             {email.folder === 'inbox' && (
-              <div className="flex-shrink-0 flex items-center gap-1">
-                {email.is_analyzed && email.category && CATEGORY_CONFIG[email.category] && (
-                  compact ? (
-                    <span
-                      title={CATEGORY_CONFIG[email.category].label}
-                      className={`w-2 h-2 rounded-full ${CATEGORY_CONFIG[email.category].dot}`}
-                    />
-                  ) : (
-                    <span
-                      title={CATEGORY_CONFIG[email.category].label}
-                      className={`text-[10px] font-semibold px-2 py-0.5 rounded-full ${CATEGORY_CONFIG[email.category].badge}`}
-                    >
-                      {CATEGORY_CONFIG[email.category].short}
-                    </span>
-                  )
-                )}
+              <div className="flex-shrink-0">
                 {email.is_analyzed && email.classification ? (
                   <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full uppercase tracking-wide ${BADGE_STYLE[email.classification]}`}>
                     {BADGE_LABEL[email.classification]}

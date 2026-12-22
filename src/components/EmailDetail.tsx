@@ -1,7 +1,20 @@
 import { useState, useEffect, useRef } from 'react'
 import DOMPurify from 'dompurify'
-import { Email, EmailAttachment, CLASSIFICATION_CONFIG, CATEGORY_CONFIG } from '../types'
+import { Email, EmailAttachment, Classification, Category, CLASSIFICATIONS, CLASSIFICATION_CONFIG, CATEGORIES, CATEGORY_CONFIG } from '../types'
 import ThreadView, { ReplyTarget } from './ThreadView'
+import Dropdown, { type DropdownOption } from './Dropdown'
+
+/** Changement manuel de priorité et/ou de catégorie. */
+export type LabelPatch = { classification?: Classification; category?: Category | null }
+
+const PRIORITY_OPTIONS: DropdownOption<Classification>[] =
+  CLASSIFICATIONS.map(c => ({ value: c, label: CLASSIFICATION_CONFIG[c].label, dot: CLASSIFICATION_CONFIG[c].dot }))
+
+// 'NONE' = aucune catégorie (null en base)
+const CATEGORY_OPTIONS: DropdownOption<Category | 'NONE'>[] = [
+  { value: 'NONE', label: 'Aucune catégorie', dot: 'border border-dashed border-[#C8C0B5]', square: true },
+  ...CATEGORIES.map(c => ({ value: c, label: CATEGORY_CONFIG[c].label, dot: CATEGORY_CONFIG[c].dot, square: true })),
+]
 
 interface Props {
   email: Email
@@ -16,6 +29,8 @@ interface Props {
   inline?: boolean
   /** Callback pour transférer l'email (ouvre Compose pré-rempli). */
   onForward?: (email: Email) => void
+  /** Mise à jour locale (liste + détail) après un changement manuel de priorité / catégorie. */
+  onLabelsChange?: (gmailId: string, patch: LabelPatch) => void
 }
 
 function formatSize(bytes: number): string {
@@ -142,7 +157,7 @@ function parseThreadMessages(text: string): ThreadMessage[] {
   return messages
 }
 
-export default function EmailDetail({ email, onClose, onAction, analyzing, onAnalyze, inline, onForward }: Props) {
+export default function EmailDetail({ email, onClose, onAction, analyzing, onAnalyze, inline, onForward, onLabelsChange }: Props) {
   const [response, setResponse] = useState(email.draft_response ?? '')
   const [loading, setLoading] = useState(false)
   const [mode, setMode] = useState<'view' | 'edit'>('view')
@@ -162,6 +177,9 @@ export default function EmailDetail({ email, onClose, onAction, analyzing, onAna
   const [ccList, setCcList] = useState<string[]>([])
   const [ccInput, setCcInput] = useState('')
   const [ccError, setCcError] = useState<string | null>(null)
+
+  const [labelsSaving, setLabelsSaving] = useState(false)
+  const [labelsError, setLabelsError] = useState<string | null>(null)
 
   const [previewAtt, setPreviewAtt] = useState<{ url: string; filename: string; mimeType: string } | null>(null)
   const [openPrev, setOpenPrev] = useState<Record<number, boolean>>({ 0: true })
@@ -292,6 +310,30 @@ export default function EmailDetail({ email, onClose, onAction, analyzing, onAna
     setRedraftLoading(false)
   }
 
+  // Changement manuel de priorité / catégorie : mise à jour optimiste, annulée si l'API échoue.
+  const changeLabels = async (patch: LabelPatch) => {
+    const previous: LabelPatch = {}
+    if (patch.classification !== undefined) previous.classification = email.classification
+    if (patch.category !== undefined) previous.category = email.category ?? null
+    onLabelsChange?.(email.gmail_id, patch)
+    setLabelsSaving(true)
+    setLabelsError(null)
+    try {
+      const res = await fetch(`/api/emails/${email.id}/labels`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(patch),
+      })
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok) throw new Error(data.error ?? `HTTP ${res.status}`)
+    } catch (err: unknown) {
+      onLabelsChange?.(email.gmail_id, previous)
+      setLabelsError(`Non enregistré : ${err instanceof Error ? err.message : 'erreur'}`)
+      setTimeout(() => setLabelsError(null), 4000)
+    }
+    setLabelsSaving(false)
+  }
+
   const convertFilesToBase64 = async (files: File[]) =>
     Promise.all(files.map(f => new Promise<{ filename: string; mimeType: string; data: string }>((resolve) => {
       const reader = new FileReader()
@@ -403,14 +445,35 @@ export default function EmailDetail({ email, onClose, onAction, analyzing, onAna
                 </div>
                 <div className="flex items-center gap-2 mt-1.5 min-w-0">
                   {showBundlePill && (
-                    <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full uppercase tracking-wide flex-shrink-0 ${conf.badge}`}>
-                      {conf.label}
-                    </span>
+                    <Dropdown
+                      value={email.classification}
+                      options={PRIORITY_OPTIONS}
+                      onChange={c => changeLabels({ classification: c })}
+                      heading="Priorité"
+                      title="Changer la priorité"
+                      disabled={labelsSaving}
+                      chevronClassName="w-2.5 h-2.5"
+                      triggerClassName={`text-[10px] font-bold px-2 py-0.5 rounded-full uppercase tracking-wide hover:brightness-95 ${conf.badge}`}
+                      trigger={conf.label}
+                    />
                   )}
-                  {showBundlePill && categoryConf && (
-                    <span className={`text-[10px] font-semibold px-2 py-0.5 rounded-full flex-shrink-0 ${categoryConf.badge}`}>
-                      {categoryConf.label}
-                    </span>
+                  {showBundlePill && (
+                    <Dropdown
+                      value={email.category ?? 'NONE'}
+                      options={CATEGORY_OPTIONS}
+                      onChange={c => changeLabels({ category: c === 'NONE' ? null : c })}
+                      heading="Catégorie"
+                      title="Changer la catégorie"
+                      disabled={labelsSaving}
+                      chevronClassName="w-2.5 h-2.5"
+                      triggerClassName={`text-[10px] font-semibold px-2 py-0.5 rounded-full hover:brightness-95 ${
+                        categoryConf ? categoryConf.badge : 'border border-dashed border-[#D8D0C5] text-[#aaa] hover:text-[#555]'
+                      }`}
+                      trigger={categoryConf ? categoryConf.label : 'Catégorie'}
+                    />
+                  )}
+                  {labelsError && (
+                    <span className="text-[10.5px] text-[#C23B2A] flex-shrink-0">{labelsError}</span>
                   )}
                   {(onAnalyze || analyzing) && (
                     <span className="text-[10px] font-medium px-2 py-0.5 rounded-full bg-[#EDE8E0] text-[#888] border border-[#D8D0C5] flex-shrink-0">
