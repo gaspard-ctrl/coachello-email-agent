@@ -3,6 +3,7 @@
 // ============================================================
 import Anthropic from '@anthropic-ai/sdk';
 import { getDb } from './_db.js';
+import { truncateChars } from './_text.js';
 
 // Catégorie = thème de l'email, indépendante de la priorité (un Bug peut être URGENT ou NORMAL).
 // Toujours renseignée (AUTRE par défaut) : en base, NULL veut dire « pas encore
@@ -339,6 +340,14 @@ Classifie cet email (priorité + catégorie) et rédige un brouillon de réponse
 }
 
 // ── Générer des questions de clarification ──────────────────────
+// Erreur passagère (débit, surcharge, réseau) : il suffit de réessayer plus tard.
+// Le reste (requête refusée, réponse sans texte, JSON illisible) se reproduirait
+// à l'identique avec les mêmes emails.
+function isTransientClaudeError(err: unknown): boolean {
+  if (!(err instanceof Anthropic.APIError)) return false;
+  return err.status === undefined || err.status === 429 || err.status >= 500;
+}
+
 // Rattrapage : catégorise en un seul appel un lot d'emails déjà analysés (sans
 // toucher à la priorité ni au brouillon). Haiku suffit pour un simple thème.
 // Clés courtes (1, 2, ...) plutôt que les UUID : moins d'erreurs de recopie.
@@ -360,26 +369,29 @@ ${CATEGORY_DEFINITIONS}
 Réponds UNIQUEMENT en JSON valide, sans markdown autour : un objet dont chaque clé est le numéro de l'email et la valeur sa catégorie, par exemple {"1": "BUG", "2": "AUTRE"}.`;
 
   const user = emails.map((e, i) =>
-    `### Email ${i + 1}\nDe : ${e.fromName ? `${e.fromName} ` : ''}<${e.fromEmail}>\nObjet : ${e.subject}\n${e.body.slice(0, 800)}`
+    `### Email ${i + 1}\nDe : ${e.fromName ? `${e.fromName} ` : ''}<${e.fromEmail}>\nObjet : ${e.subject}\n${truncateChars(e.body, 800)}`
   ).join('\n\n');
-
-  const raw = await callClaude({
-    functionName: 'categorizeEmails',
-    system,
-    user,
-    maxTokens: 30 * emails.length + 200,
-    model: 'claude-haiku-5-5',
-  });
 
   let parsed: Record<string, unknown>;
   try {
+    const raw = await callClaude({
+      functionName: 'categorizeEmails',
+      system,
+      user,
+      maxTokens: 30 * emails.length + 200,
+      model: 'claude-haiku-5-5',
+    });
     parsed = parseClaudeJson<Record<string, unknown>>(raw);
-  } catch {
-    // JSON illisible. Seul : AUTRE, pour ne pas reprendre l'email en boucle.
-    // En lot : chaque email repassé seul (en parallèle), pour qu'un email piégeux
-    // ne bloque pas tout le rattrapage en refaisant le même lot à chaque passage.
-    if (emails.length === 1) return { [emails[0].id]: 'AUTRE' };
-    console.warn(`[categorizeEmails] JSON du lot illisible, reprise email par email (${emails.length})`);
+  } catch (err) {
+    if (isTransientClaudeError(err)) throw err;
+    // Échec qui se reproduirait. Seul : AUTRE, pour ne pas reprendre l'email en
+    // boucle. En lot : chaque email repassé seul (en parallèle), pour qu'un email
+    // piégeux ne bloque pas tout le rattrapage en refaisant le même lot à chaque passage.
+    if (emails.length === 1) {
+      console.warn('[categorizeEmails] Email non catégorisable, classé AUTRE :', err);
+      return { [emails[0].id]: 'AUTRE' };
+    }
+    console.warn(`[categorizeEmails] Lot en échec, reprise email par email (${emails.length}) :`, err);
     const parts = await Promise.all(emails.map(e =>
       categorizeEmails([e]).catch(err => {
         console.error('[categorizeEmails] Échec pour un email, repris au passage suivant :', err);

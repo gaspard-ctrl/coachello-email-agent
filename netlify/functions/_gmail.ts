@@ -2,6 +2,7 @@
 // Helper partagé : client Gmail via OAuth 2.0
 // ============================================================
 import { google } from 'googleapis';
+import { truncateChars } from './_text.js';
 
 // Singleton — réutilise l'access token sur les appels suivants (évite un refresh OAuth par appel)
 let _gmail: ReturnType<typeof google.gmail> | null = null;
@@ -236,7 +237,8 @@ export async function getThreadHistory(
         body = html.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
       }
       // Tronquer pour limiter les tokens : on garde l'essentiel (premiers 800 char)
-      if (body.length > 800) body = body.slice(0, 800) + '…';
+      const truncated = truncateChars(body, 800);
+      if (truncated !== body) body = truncated + '…';
 
       history.push({ from, date, isOwn, body });
     }

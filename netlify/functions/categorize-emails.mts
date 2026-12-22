@@ -70,7 +70,8 @@ export default async function handler(req: Request) {
     return jsonResponse({ updated, remaining });
   } catch (err) {
     console.error('[categorize] Erreur:', err);
-    return errorResponse('Erreur serveur', 500);
+    // Route authentifiée : la cause aide à diagnostiquer sans accès aux logs Netlify
+    return errorResponse(`Erreur serveur : ${err instanceof Error ? err.message : 'inconnue'}`, 500);
   }
 }
 
