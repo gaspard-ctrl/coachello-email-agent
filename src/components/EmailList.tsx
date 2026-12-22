@@ -145,9 +145,10 @@ export default function EmailList({
                   compact ? (
                     <span title={categoryConf.label} className={`w-2 h-2 rounded-full ${categoryConf.dot}`} />
                   ) : (
+                    // Largeur de la colonne : toutes les pastilles ont la même taille
                     <span
                       title={categoryConf.label}
-                      className={`max-w-full truncate text-[10px] font-semibold px-2 py-0.5 rounded-full ${categoryConf.badge}`}
+                      className={`w-full text-center truncate text-[10px] font-semibold px-2 py-0.5 rounded-full ${categoryConf.badge}`}
                     >
                       {categoryConf.short}
                     </span>
@@ -184,15 +185,15 @@ export default function EmailList({
               </div>
             </div>
 
-            {/* Badge priorité */}
+            {/* Badge priorité : largeur fixe (sauf liste étroite) pour aligner les badges */}
             {email.folder === 'inbox' && (
-              <div className="flex-shrink-0">
+              <div className={`flex-shrink-0 flex ${compact ? '' : 'w-[84px]'}`}>
                 {email.is_analyzed && email.classification ? (
-                  <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full uppercase tracking-wide ${BADGE_STYLE[email.classification]}`}>
+                  <span className={`flex-1 text-center text-[10px] font-bold px-2 py-0.5 rounded-full uppercase tracking-wide ${BADGE_STYLE[email.classification]}`}>
                     {BADGE_LABEL[email.classification]}
                   </span>
                 ) : (
-                  <span className="text-[10px] font-medium px-2 py-0.5 rounded-full bg-[#EDE8E0] text-[#888] border border-[#D8D0C5]">
+                  <span className="flex-1 text-center whitespace-nowrap text-[10px] font-medium px-2 py-0.5 rounded-full bg-[#EDE8E0] text-[#888] border border-[#D8D0C5]">
                     Non analysé
                   </span>
                 )}
