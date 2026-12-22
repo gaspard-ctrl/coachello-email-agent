@@ -603,19 +603,42 @@ function RulesTab() {
 }
 
 // ── Onglet Modèle Claude ──────────────────────────────────────
-type ClaudeModel = 'claude-sonnet-4-6' | 'claude-haiku-4-5-20251001'
+type ClaudeModel =
+  | 'claude-opus-5-5'
+  | 'claude-sonnet-5-5'
+  | 'claude-haiku-5-5'
+  | 'claude-sonnet-4-6'
+  | 'claude-haiku-4-5-20251001'
 
 const MODEL_OPTIONS: { value: ClaudeModel; label: string; description: string; pricing: string }[] = [
   {
+    value: 'claude-opus-5-5',
+    label: 'Opus 5.5',
+    description: 'Le plus intelligent : meilleur respect du guide, du ton et des règles de classification.',
+    pricing: '4 $ / 20 $ par million de tokens (entrée / sortie)',
+  },
+  {
+    value: 'claude-sonnet-5-5',
+    label: 'Sonnet 5.5',
+    description: 'Très bon compromis qualité / coût, plus rapide qu\'Opus.',
+    pricing: '2 $ / 10 $ par million de tokens (entrée / sortie)',
+  },
+  {
+    value: 'claude-haiku-5-5',
+    label: 'Haiku 5.5',
+    description: 'Rapide et très économique, pour le volume.',
+    pricing: '0,10 $ / 0,50 $ par million de tokens (entrée / sortie)',
+  },
+  {
     value: 'claude-sonnet-4-6',
     label: 'Sonnet 4.6',
-    description: 'Modèle premium — meilleure qualité de classification et de rédaction.',
+    description: 'Ancienne génération. Plus cher et moins bon que Sonnet 5.5.',
     pricing: '3 $ / 15 $ par million de tokens (entrée / sortie)',
   },
   {
     value: 'claude-haiku-4-5-20251001',
     label: 'Haiku 4.5',
-    description: 'Modèle rapide et économique — 3× moins cher, idéal en cas de volume ou crédit limité.',
+    description: 'Ancienne génération. Plus cher et moins bon que Haiku 5.5.',
     pricing: '1 $ / 5 $ par million de tokens (entrée / sortie)',
   },
 ]
@@ -631,7 +654,8 @@ function ModelTab() {
       .then(r => r.json())
       .then(d => {
         const m = d.settings?.claude_model
-        if (m === 'claude-sonnet-4-6' || m === 'claude-haiku-4-5-20251001') setCurrent(m)
+        const known = MODEL_OPTIONS.find(o => o.value === m)
+        if (known) setCurrent(known.value)
       })
       .finally(() => setLoading(false))
   }, [])

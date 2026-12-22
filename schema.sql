@@ -21,6 +21,9 @@ CREATE TABLE IF NOT EXISTS emails (
   body_html       TEXT,
   received_at     TIMESTAMP NOT NULL,
   classification  VARCHAR(50) NOT NULL CHECK (classification IN ('URGENT','IMPORTANT','NORMAL','FAIBLE')),
+  -- Thème, indépendant de la priorité : RECRUTEMENT_COACH, BUG, COMMERCIAL, FACTURATION,
+  -- MODIFICATION_SEANCE, ou NULL (aucune). Pas de CHECK : la liste est validée côté code.
+  category        VARCHAR(50),
   reasoning       TEXT,
   draft_response  TEXT,
   status          VARCHAR(50) DEFAULT 'pending' CHECK (status IN ('pending','locked','validated','rejected','sent','draft_saved')),
@@ -33,6 +36,9 @@ CREATE TABLE IF NOT EXISTS emails (
   created_at      TIMESTAMP DEFAULT NOW(),
   updated_at      TIMESTAMP DEFAULT NOW()
 );
+
+-- Migration d'une base existante (fait aussi automatiquement au 1er appel, cf. withCategoryColumn)
+ALTER TABLE emails ADD COLUMN IF NOT EXISTS category VARCHAR(50);
 
 -- Table : guide de réponse (DOCX converti en texte)
 CREATE TABLE IF NOT EXISTS guide (

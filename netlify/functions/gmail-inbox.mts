@@ -3,7 +3,7 @@
 // Merge la liste Gmail avec les classifications déjà calculées en DB
 // ============================================================
 import type { Config } from '@netlify/functions';
-import { getDb, corsHeaders, jsonResponse, errorResponse } from './_db.js';
+import { getDb, withCategoryColumn, corsHeaders, jsonResponse, errorResponse } from './_db.js';
 import { getGmailClient, getHeader } from './_gmail.js';
 
 interface GmailEmailDTO {
@@ -21,6 +21,7 @@ interface GmailEmailDTO {
   is_starred: boolean;
   is_analyzed: boolean;
   classification?: string;
+  category?: string | null;
   email_db_id?: string;
   status?: string;
 }
@@ -103,11 +104,11 @@ export default async function handler(req: Request) {
 
     // ── 3. Charger les rows DB correspondantes en une seule requête ──
     const dbRows = gmailIds.length > 0
-      ? await db`
-          SELECT id, gmail_id, classification, status
+      ? await withCategoryColumn(() => db`
+          SELECT id, gmail_id, classification, category, status
           FROM emails
           WHERE gmail_id = ANY(${gmailIds})
-        ` as any[]
+        `) as any[]
       : [];
 
     const dbByGmailId = new Map(dbRows.map(r => [r.gmail_id as string, r]));
@@ -142,6 +143,7 @@ export default async function handler(req: Request) {
         is_analyzed: !!dbRow,
         ...(dbRow ? {
           classification: dbRow.classification,
+          category: dbRow.category ?? null,
           email_db_id: dbRow.id,
           status: dbRow.status,
         } : {}),

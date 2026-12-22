@@ -6,8 +6,11 @@ import { getDb, corsHeaders, jsonResponse } from './_db.js';
 
 // Tarifs Anthropic (USD / 1M tokens). Doit rester synchro avec _claude.ts
 const PRICING: Record<string, { input: number; output: number }> = {
-  'claude-sonnet-4-6':           { input: 3, output: 15 },
-  'claude-haiku-4-5-20251001':   { input: 1, output: 5  },
+  'claude-opus-5-5':             { input: 4,   output: 20  },
+  'claude-sonnet-5-5':           { input: 2,   output: 10  },
+  'claude-haiku-5-5':            { input: 0.1, output: 0.5 },
+  'claude-sonnet-4-6':           { input: 3,   output: 15  },
+  'claude-haiku-4-5-20251001':   { input: 1,   output: 5   },
 };
 
 export default async function handler(req: Request) {

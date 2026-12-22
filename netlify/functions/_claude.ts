@@ -4,21 +4,61 @@
 import Anthropic from '@anthropic-ai/sdk';
 import { getDb } from './_db.js';
 
+// Catégorie = thème de l'email, indépendante de la priorité (un Bug peut être URGENT ou NORMAL).
+// null = aucune catégorie ne correspond.
+export const CATEGORIES = ['RECRUTEMENT_COACH', 'BUG', 'COMMERCIAL', 'FACTURATION', 'MODIFICATION_SEANCE'] as const;
+export type Category = typeof CATEGORIES[number];
+
 export interface ClaudeEmailResult {
   classification: 'URGENT' | 'IMPORTANT' | 'NORMAL' | 'FAIBLE';
+  category: Category | null;
   reasoning: string;
   draft_response: string;
+}
+
+function normalizeCategory(value: unknown): Category | null {
+  const v = typeof value === 'string' ? value.trim().toUpperCase() : '';
+  return (CATEGORIES as readonly string[]).includes(v) ? v as Category : null;
 }
 
 // ── Tarifs Anthropic (USD par million de tokens) ──
 // Cache read = 0.1× input, cache write = 1.25× input
 const PRICING: Record<string, { input: number; output: number }> = {
-  'claude-sonnet-4-6':           { input: 3,  output: 15 },
-  'claude-haiku-4-5-20251001':   { input: 1,  output: 5  },
+  'claude-opus-5-5':             { input: 4,   output: 20  },
+  'claude-sonnet-5-5':           { input: 2,   output: 10  },
+  'claude-haiku-5-5':            { input: 0.1, output: 0.5 },
+  'claude-sonnet-4-6':           { input: 3,   output: 15  },
+  'claude-haiku-4-5-20251001':   { input: 1,   output: 5   },
 };
 
-const DEFAULT_MODEL = 'claude-sonnet-4-6';
-const ALLOWED_MODELS = ['claude-sonnet-4-6', 'claude-haiku-4-5-20251001'];
+const DEFAULT_MODEL = 'claude-opus-5-5';
+const ALLOWED_MODELS = [
+  'claude-opus-5-5',
+  'claude-sonnet-5-5',
+  'claude-haiku-5-5',
+  'claude-sonnet-4-6',
+  'claude-haiku-4-5-20251001',
+];
+
+// Génération 5.x : réflexion (thinking) active par défaut, dosée via l'effort.
+// Les tokens de réflexion comptent dans max_tokens : il faut de la marge.
+function isThinkingModel(model: string): boolean {
+  return /^claude-(opus|sonnet|haiku)-5/.test(model);
+}
+
+// Règles communes à toute rédaction (réponse, redraft, nouvel email).
+// Placées après le guide et les exemples : en fin de prompt, elles pèsent plus lourd.
+const WRITING_RULES = `## Règles non négociables (elles priment sur les exemples et sur l'historique du thread)
+- Tu écris au nom du titulaire de la boîte, dont le prénom est donné dans le guide, et tu signes uniquement avec ce prénom.
+- La boîte reçoit des emails adressés à d'autres membres de l'équipe, actuels ou anciens (« Bonjour » ou « Hi » suivi d'un autre prénom que celui du titulaire). Ce prénom n'est pas le tien : ne prends jamais cette identité et ne signe jamais avec ce nom. Réponds en ton nom, sans en faire un sujet.
+- Les exemples et les messages précédents du thread peuvent être signés par d'autres membres de l'équipe : reprends-en le fond, jamais la signature.
+- N'invente rien : ni délai, ni engagement, ni action déjà faite, ni information absente du guide, des exemples ou du thread. S'il manque une information, écris [À COMPLÉTER : ce qu'il faut] à l'endroit voulu, l'équipe le remplira avant l'envoi.
+- Aucun tiret long ou moyen (— ou –).`;
+
+// Filet de sécurité : le modèle glisse parfois des tirets longs malgré la consigne.
+function stripLongDashes(text: string): string {
+  return text.replace(/ [—–] /g, ', ').replace(/[—–]/g, '-');
+}
 
 // Claude renvoie parfois du JSON avec des retours-ligne bruts dans les valeurs
 // (draft_response sur plusieurs lignes). C'est invalide en JSON strict — on
@@ -128,6 +168,48 @@ async function logUsage(opts: {
   }
 }
 
+// Appel unique à Claude : choix du modèle, effort, log du coût, extraction du texte.
+async function callClaude(opts: {
+  functionName: string;
+  system: string;
+  user: string;
+  maxTokens: number;
+  emailSubject?: string;
+}): Promise<string> {
+  const client = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY });
+  const model = await getConfiguredModel();
+  const thinking = isThinkingModel(model);
+
+  // Le SDK 0.32 ne type pas output_config : on passe par une variable typée
+  // (pas de contrôle d'excès de propriétés). Effort "low" : brouillons courts
+  // et fonctions Netlify synchrones limitées à 26 s.
+  const params: Anthropic.MessageCreateParamsNonStreaming & {
+    output_config?: { effort: 'low' | 'medium' | 'high' };
+  } = {
+    model,
+    max_tokens: thinking ? Math.max(opts.maxTokens, 8000) : opts.maxTokens,
+    system: opts.system,
+    messages: [{ role: 'user', content: opts.user }],
+    ...(thinking ? { output_config: { effort: 'low' as const } } : {}),
+  };
+
+  const response = await client.messages.create(params);
+
+  await logUsage({
+    functionName: opts.functionName,
+    model,
+    usage: response.usage,
+    emailSubject: opts.emailSubject,
+  });
+
+  // Avec la réflexion active, le 1er bloc n'est pas forcément du texte.
+  const textBlock = response.content.find((b): b is Anthropic.TextBlock => b.type === 'text');
+  if (!textBlock) {
+    throw new Error(`Réponse Claude sans texte (stop_reason : ${String(response.stop_reason)})`);
+  }
+  return textBlock.text;
+}
+
 export async function classifyAndDraftEmail(opts: {
   guide: string;
   examples: Array<{ email_body: string; ideal_response: string; classification: string }>;
@@ -145,8 +227,6 @@ export async function classifyAndDraftEmail(opts: {
   context?: string;
   threadHistory?: Array<{ from: string; date: string; isOwn: boolean; body: string }>;
 }): Promise<ClaudeEmailResult> {
-  const client = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY });
-
   // Construire la section règles de classification
   const rulesText = opts.rules.length > 0
     ? opts.rules.map(r => `- Si ${r.rule_type} contient "${r.value}" → ${r.classification}`).join('\n')
@@ -155,42 +235,58 @@ export async function classifyAndDraftEmail(opts: {
   // Construire la section exemples
   const examplesText = opts.examples.length > 0
     ? opts.examples.map((ex, i) =>
-        `### Exemple ${i + 1} (${ex.classification})\n**Email reçu:**\n${ex.email_body}\n\n**Réponse idéale:**\n${ex.ideal_response}`
+        // Pas d'étiquette de priorité : les exemples servent au contenu des réponses,
+        // et leurs anciennes étiquettes (candidature coach = IMPORTANT) biaisaient la priorité.
+        `### Exemple ${i + 1}\n**Email reçu:**\n${ex.email_body}\n\n**Réponse idéale:**\n${ex.ideal_response}`
       ).join('\n\n---\n\n')
     : 'Aucun exemple disponible pour l\'instant.';
 
-  const systemPrompt = `Tu es l'assistant email de Coachello, une plateforme de coaching digital.
-Tu aides l'équipe à traiter les emails entrants en les classifiant et en rédigeant des brouillons de réponse.
+  // Ordre voulu : cadre générique d'abord, guide ensuite (il prime sur le contenu
+  // des réponses), règles non négociables en dernier. La priorité, elle, est
+  // définie uniquement ici (section "Priorité") : la section classification du
+  // guide en base ("Important : onboarding") faisait monter la routine en IMPORTANT.
+  const systemPrompt = `Tu es l'assistant email de Coachello, une plateforme de coaching digital (coaching humain + IA).
+Tu traites les emails reçus sur une boîte de l'équipe : tu les classes et tu rédiges un brouillon de réponse que l'équipe relit avant envoi.
 
-## Guide de réponse de l'entreprise
-${opts.guide || 'Utilise un ton professionnel, chaleureux et concis. Signe toujours avec "L\'équipe Coachello".'}
+## Qui es-tu
+Tu es le titulaire de cette boîte (identité et prénom donnés dans le guide plus bas). L'email a été reçu sur cette boîte : le titulaire est en "À" ou en "Cc" (voir les champs fournis).
+Être en copie ne veut pas dire "rien à faire". Si l'email demande, attend ou annonce une action ou un livrable du titulaire, y compris quand il est seulement nommé dans le corps (« [Prénom] en copie vous enverra… », « [Prénom] s'en occupe »), c'est au titulaire de le faire.
 
-## Règles de classification prioritaires
+## Priorité (cette section fait foi, même si le guide ou les exemples disent autre chose)
+Classe selon ce que l'email demande vraiment au titulaire, pas selon son sujet ni son expéditeur.
+- URGENT : problème bloquant à régler tout de suite (séance impossible ou imminente, client stratégique ou coach très mécontent, échéance immédiate).
+- IMPORTANT : un vrai problème à résoudre, qui demande d'enquêter, de décider ou d'arbitrer : bug, erreur ou litige de facturation, insatisfaction, situation client qui coince.
+- NORMAL : toute autre action, même pour un client ou un coach : envoyer un lien, un formulaire ou un document, créer un profil de coach, répondre à une candidature ou à une question, décaler ou annuler une séance.
+- FAIBLE : aucune action attendue : newsletter, pub, démarchage, email automatique, accusé de réception, facture simple sans question, pour information.
+Une action attendue du titulaire (même en Cc, même s'il est juste nommé dans le corps) n'est jamais FAIBLE.
+
+## Règles de classification configurées (prioritaires)
 ${rulesText}
 
-## Qui es-tu (le titulaire de la boîte)
-Tu gères la boîte mail d'un membre de l'équipe Coachello (son identité et son prénom sont donnés dans le guide ci-dessus).
-L'email à traiter a été reçu SUR CETTE boîte : le titulaire est donc destinataire, soit en "À", soit en copie "Cc" (regarde les champs À/Cc fournis plus bas pour savoir lequel).
-Être en copie (Cc) ne signifie PAS "aucune action". Si l'email demande, attend ou annonce une action, une tâche ou un livrable de la part du titulaire, y compris lorsqu'il est simplement nommé dans le corps (ex : « mon collègue [Prénom du titulaire] en copie vous enverra… » / « [Prénom] s'en occupe »), alors LE TITULAIRE A UNE ACTION À FAIRE, et c'est à lui de la faire.
-
-## Critères de classification généraux
-- **URGENT** : problème bloquant, insatisfaction forte, délai immédiat requis, client stratégique
-- **IMPORTANT** : question commerciale, demande de devis, partenariat, suivi de mission en cours, onboarding, ou toute action/livrable attendu du titulaire avec un enjeu
-- **NORMAL** : demande d'information, question générale, demande de démo, nouveau contact, action simple attendue du titulaire
-- **FAIBLE** : newsletter, spam probable, email automatique, accusé de réception, pur "pour information" SANS aucune action attendue du titulaire
-
-## Règle d'action (prioritaire)
-- Si l'email assigne, attend ou annonce une action / tâche / livrable de la part du titulaire (même en Cc, même juste nommé dans le corps), il n'est JAMAIS FAIBLE. Classe-le au minimum NORMAL (IMPORTANT si onboarding, client, échéance ou enjeu).
-- Ne classe FAIBLE que si tu es CERTAIN qu'aucune action n'est attendue du titulaire.
-- Ne confonds pas "email interne de coordination" avec "rien à faire" : une coordination interne qui te confie l'envoi de documents EST une action pour toi.
+## Catégorie (thème de l'email, indépendant de la priorité)
+Donne aussi UNE catégorie, celle du sujet principal de l'email, ou null si aucune ne correspond :
+- **RECRUTEMENT_COACH** : une personne qui candidate pour devenir coach Coachello, propose ses services de coach, ou suit sa candidature / son onboarding de nouveau coach
+- **BUG** : problème technique sur la plateforme ou l'app Coachello (connexion impossible, lien de séance qui ne marche pas, page en erreur, notification ou email de la plateforme non reçu...)
+- **COMMERCIAL** : démarchage reçu (prestataire, outil, agence), publicité, newsletter commerciale, spam commercial, mais aussi une vraie opportunité (prospect, demande de devis, partenariat). Le démarchage, la pub et le spam sont FAIBLE ; seule une vraie opportunité pour Coachello justifie une priorité plus haute.
+- **FACTURATION** : facture, paiement, rémunération ou note d'honoraires d'un coach, relance de paiement, bon de commande, question sur un montant facturé
+- **MODIFICATION_SEANCE** : demande (souvent d'un coach, parfois d'un coaché) d'annuler, supprimer, décaler ou reprogrammer une séance, ou de signaler une absence à une séance
+Si l'email touche plusieurs thèmes, prends celui qui porte l'action principale attendue.
 
 ## Exemples de réponses validées par l'équipe
+Ils montrent le fond et le ton attendus, pas la priorité. Leur signature peut être datée : en cas d'écart, le guide et les règles non négociables l'emportent.
+
 ${examplesText}
 
-## Instruction de réponse
+## Guide de la boîte (source de vérité pour le contenu des réponses : il prime sur tout ce qui précède, sauf la section Priorité)
+${opts.guide || 'Utilise un ton professionnel, chaleureux et concis. Signe toujours avec "L\'équipe Coachello".'}
+
+${WRITING_RULES}
+
+## Format de sortie
 Réponds UNIQUEMENT en JSON valide, sans markdown autour, avec exactement cette structure :
 {
   "classification": "URGENT" | "IMPORTANT" | "NORMAL" | "FAIBLE",
+  "category": "RECRUTEMENT_COACH" | "BUG" | "COMMERCIAL" | "FACTURATION" | "MODIFICATION_SEANCE" | null,
   "reasoning": "Explication courte de la classification (1-2 phrases)",
   "draft_response": "Le brouillon de réponse complet, prêt à être envoyé"
 }`;
@@ -216,27 +312,22 @@ ${threadBlock}
 **Corps du nouveau message :**
 ${opts.body}
 ${opts.context ? `\n---\n**Instructions spécifiques de l'équipe pour cette réponse :**\n${opts.context}\n---\n` : ''}
-Classifie cet email et rédige un brouillon de réponse approprié.`;
+Classifie cet email (priorité + catégorie) et rédige un brouillon de réponse approprié.`;
 
-  const model = await getConfiguredModel();
-  const response = await client.messages.create({
-    model,
-    max_tokens: 1500,
-    system: systemPrompt,
-    messages: [{ role: 'user', content: userMessage }],
-  });
-
-  await logUsage({
+  const raw = await callClaude({
     functionName: 'classifyAndDraftEmail',
-    model,
-    usage: response.usage,
+    system: systemPrompt,
+    user: userMessage,
+    maxTokens: 1500,
     emailSubject: opts.subject,
   });
 
-  const content = response.content[0];
-  if (content.type !== 'text') throw new Error('Réponse Claude inattendue');
-
-  return parseClaudeJson<ClaudeEmailResult>(content.text);
+  const parsed = parseClaudeJson<ClaudeEmailResult>(raw);
+  return {
+    ...parsed,
+    category: normalizeCategory(parsed.category),
+    draft_response: stripLongDashes(parsed.draft_response ?? ''),
+  };
 }
 
 // ── Générer des questions de clarification ──────────────────────
@@ -247,32 +338,17 @@ export async function askClarifyingQuestions(opts: {
   subject: string;
   body: string;
 }): Promise<string[]> {
-  const client = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY });
-
-  const model = await getConfiguredModel();
-  const response = await client.messages.create({
-    model,
-    max_tokens: 600,
-    system: `Tu es l'assistant email de Coachello. Tu dois poser des questions à l'équipe pour pouvoir rédiger une meilleure réponse à un email.
-Génère 2 à 3 questions courtes et précises dont tu as besoin pour rédiger une réponse adaptée.
-Réponds UNIQUEMENT en JSON valide : { "questions": ["question 1", "question 2", "question 3"] }`,
-    messages: [{
-      role: 'user',
-      content: `Email reçu de ${opts.fromName} <${opts.fromEmail}> — Objet : ${opts.subject}\n\n${opts.body}\n\nQuelles informations manquent pour rédiger une réponse idéale ?`,
-    }],
-  });
-
-  await logUsage({
+  const raw = await callClaude({
     functionName: 'askClarifyingQuestions',
-    model,
-    usage: response.usage,
+    system: `Tu es l'assistant email de Coachello. Tu dois poser des questions à l'équipe pour pouvoir rédiger une meilleure réponse à un email.
+Génère 2 à 3 questions courtes et précises dont tu as besoin pour rédiger une réponse adaptée. Ne demande pas ce que le guide ci-dessous dit déjà.
+${opts.guide ? `\n## Guide de la boîte\n${opts.guide}\n` : ''}
+Réponds UNIQUEMENT en JSON valide : { "questions": ["question 1", "question 2", "question 3"] }`,
+    user: `Email reçu de ${opts.fromName} <${opts.fromEmail}>, objet : ${opts.subject}\n\n${opts.body}\n\nQuelles informations manquent pour rédiger une réponse idéale ?`,
+    maxTokens: 600,
     emailSubject: opts.subject,
   });
-
-  const content = response.content[0];
-  if (content.type !== 'text') throw new Error('Réponse Claude inattendue');
-  const json = parseClaudeJson<{ questions: string[] }>(content.text);
-  return json.questions;
+  return parseClaudeJson<{ questions: string[] }>(raw).questions;
 }
 
 // ── Régénérer le brouillon avec un contexte libre de l'équipe ──
@@ -285,38 +361,25 @@ export async function redraftWithContext(opts: {
   body: string;
   context: string;
 }): Promise<string> {
-  const client = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY });
-
   const examplesText = opts.examples.length > 0
     ? opts.examples.map((ex, i) =>
         `### Exemple ${i + 1} (${ex.classification})\n**Email reçu:**\n${ex.email_body}\n\n**Réponse idéale:**\n${ex.ideal_response}`
       ).join('\n\n---\n\n')
     : '';
 
-  const model = await getConfiguredModel();
-  const response = await client.messages.create({
-    model,
-    max_tokens: 800,
-    system: `Tu es l'assistant email de Coachello. Rédige un brouillon de réponse complet et prêt à envoyer.
-${opts.guide ? `\n## Guide de réponse\n${opts.guide}` : ''}
-${examplesText ? `\n## Exemples de réponses validées\n${examplesText}` : ''}
-Réponds UNIQUEMENT avec le texte de la réponse, sans introduction ni commentaire.`,
-    messages: [{
-      role: 'user',
-      content: `Email de ${opts.fromName} <${opts.fromEmail}> — Objet : ${opts.subject}\n\n${opts.body}\n\n---\nInstructions de l'équipe :\n${opts.context}`,
-    }],
-  });
-
-  await logUsage({
+  const raw = await callClaude({
     functionName: 'redraftWithContext',
-    model,
-    usage: response.usage,
+    system: `Tu es l'assistant email de Coachello. Rédige un brouillon de réponse complet et prêt à envoyer.
+${examplesText ? `\n## Exemples de réponses validées (fond et ton, jamais la signature)\n${examplesText}\n` : ''}
+${opts.guide ? `\n## Guide de la boîte (source de vérité)\n${opts.guide}\n` : ''}
+${WRITING_RULES}
+
+Réponds UNIQUEMENT avec le texte de la réponse, sans introduction ni commentaire.`,
+    user: `Email de ${opts.fromName} <${opts.fromEmail}>, objet : ${opts.subject}\n\n${opts.body}\n\n---\nInstructions de l'équipe :\n${opts.context}`,
+    maxTokens: 800,
     emailSubject: opts.subject,
   });
-
-  const content = response.content[0];
-  if (content.type !== 'text') throw new Error('Réponse Claude inattendue');
-  return content.text.trim();
+  return stripLongDashes(raw.trim());
 }
 
 // ── Composer un nouvel email à partir d'instructions ────────────
@@ -328,49 +391,41 @@ export async function composeEmail(opts: {
   subject?: string;
   instructions: string;
 }): Promise<{ subject: string; body: string }> {
-  const client = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY });
-
   const examplesText = opts.examples.length > 0
     ? opts.examples.map((ex, i) =>
         `### Exemple ${i + 1} (${ex.classification})\n**Email reçu:**\n${ex.email_body}\n\n**Réponse idéale:**\n${ex.ideal_response}`
       ).join('\n\n---\n\n')
     : '';
 
-  const model = await getConfiguredModel();
-  const response = await client.messages.create({
-    model,
-    max_tokens: 1200,
+  const raw = await callClaude({
+    functionName: 'composeEmail',
     system: `Tu es l'assistant email de Coachello, une plateforme de coaching digital.
-Tu rédiges des emails professionnels pour l'équipe en suivant le guide de l'entreprise.
-
-## Guide de réponse de l'entreprise
+Tu rédiges des emails pour l'équipe en suivant le guide de la boîte.
+${examplesText ? `\n## Exemples de style validés par l'équipe (fond et ton, jamais la signature)\n${examplesText}\n` : ''}
+## Guide de la boîte (source de vérité)
 ${opts.guide || 'Utilise un ton professionnel, chaleureux et concis. Signe toujours avec "L\'équipe Coachello".'}
-${examplesText ? `\n## Exemples de style validés par l'équipe\n${examplesText}` : ''}
+
+${WRITING_RULES}
 
 ## Instructions
 Rédige un email complet et prêt à envoyer basé sur les instructions de l'équipe.
 Réponds UNIQUEMENT en JSON valide : { "subject": "Objet de l'email", "body": "Corps complet de l'email" }
 ${opts.subject ? `L'objet est déjà défini : "${opts.subject}". Utilise-le tel quel dans le champ "subject".` : 'Propose un objet approprié.'}`,
-    messages: [{
-      role: 'user',
-      content: `Destinataire : ${opts.toName ? `${opts.toName} <${opts.toEmail}>` : opts.toEmail}
+    user: `Destinataire : ${opts.toName ? `${opts.toName} <${opts.toEmail}>` : opts.toEmail}
 ${opts.subject ? `Objet : ${opts.subject}` : ''}
 
 Instructions de l'équipe :
 ${opts.instructions}`,
-    }],
-  });
-
-  await logUsage({
-    functionName: 'composeEmail',
-    model,
-    usage: response.usage,
+    maxTokens: 1200,
     emailSubject: opts.subject,
   });
 
-  const content = response.content[0];
-  if (content.type !== 'text') throw new Error('Réponse Claude inattendue');
-  return parseClaudeJson<{ subject: string; body: string }>(content.text);
+  const json = parseClaudeJson<{ subject: string; body: string }>(raw);
+  return {
+    // Un objet imposé par l'équipe est gardé tel quel.
+    subject: opts.subject ? json.subject : stripLongDashes(json.subject),
+    body: stripLongDashes(json.body),
+  };
 }
 
 // ── Régénérer le brouillon avec les réponses de l'équipe ────────
@@ -385,8 +440,6 @@ export async function redraftWithAnswers(opts: {
   questions: string[];
   answers: string[];
 }): Promise<string> {
-  const client = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY });
-
   const qaContext = opts.questions.map((q, i) =>
     `Q: ${q}\nR: ${opts.answers[i] ?? '(sans réponse)'}`
   ).join('\n\n');
@@ -397,28 +450,18 @@ export async function redraftWithAnswers(opts: {
       ).join('\n\n---\n\n')
     : '';
 
-  const model = 'claude-haiku-4-5-20251001';
-  const response = await client.messages.create({
-    model,
-    max_tokens: 800,
-    system: `Tu es l'assistant email de Coachello. Rédige un brouillon de réponse complet et prêt à envoyer.
-${opts.guide ? `\n## Guide de réponse\n${opts.guide}` : ''}
-${examplesText ? `\n## Exemples de réponses validées\n${examplesText}` : ''}
-Réponds UNIQUEMENT avec le texte de la réponse, sans introduction ni commentaire.`,
-    messages: [{
-      role: 'user',
-      content: `Email de ${opts.fromName} <${opts.fromEmail}> — Objet : ${opts.subject}\n\n${opts.body}\n\n---\nContexte fourni par l'équipe :\n\n${qaContext}`,
-    }],
-  });
-
-  await logUsage({
+  // Avant : Haiku 4.5 codé en dur. Désormais le modèle choisi dans l'admin.
+  const raw = await callClaude({
     functionName: 'redraftWithAnswers',
-    model,
-    usage: response.usage,
+    system: `Tu es l'assistant email de Coachello. Rédige un brouillon de réponse complet et prêt à envoyer.
+${examplesText ? `\n## Exemples de réponses validées (fond et ton, jamais la signature)\n${examplesText}\n` : ''}
+${opts.guide ? `\n## Guide de la boîte (source de vérité)\n${opts.guide}\n` : ''}
+${WRITING_RULES}
+
+Réponds UNIQUEMENT avec le texte de la réponse, sans introduction ni commentaire.`,
+    user: `Email de ${opts.fromName} <${opts.fromEmail}>, objet : ${opts.subject}\n\n${opts.body}\n\n---\nContexte fourni par l'équipe :\n\n${qaContext}`,
+    maxTokens: 800,
     emailSubject: opts.subject,
   });
-
-  const content = response.content[0];
-  if (content.type !== 'text') throw new Error('Réponse Claude inattendue');
-  return content.text.trim();
+  return stripLongDashes(raw.trim());
 }

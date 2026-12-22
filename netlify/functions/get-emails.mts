@@ -2,7 +2,7 @@
 // GET /api/emails — Récupérer la liste des emails (dashboard)
 // ============================================================
 import type { Config } from '@netlify/functions';
-import { getDb, corsHeaders, jsonResponse, errorResponse } from './_db.js';
+import { getDb, withCategoryColumn, corsHeaders, jsonResponse, errorResponse } from './_db.js';
 
 export default async function handler(req: Request) {
   // Preflight CORS
@@ -29,12 +29,12 @@ export default async function handler(req: Request) {
     let emails;
 
     if (status && classification) {
-      emails = await db`
+      emails = await withCategoryColumn(() => db`
         SELECT id, gmail_id, thread_id, from_email, from_name, to_email, cc_emails, subject,
                LEFT(body_text, 5000) AS body_text,
                body_html,
                LEFT(body_text, 200) AS body_preview,
-               received_at, classification, reasoning,
+               received_at, classification, category, reasoning,
                LEFT(draft_response, 300) AS draft_preview,
                draft_response, status, locked_by, locked_at,
                validated_at, validated_by, created_at,
@@ -50,14 +50,14 @@ export default async function handler(req: Request) {
           END,
           received_at DESC
         LIMIT ${limit} OFFSET ${offset}
-      `;
+      `);
     } else if (status) {
-      emails = await db`
+      emails = await withCategoryColumn(() => db`
         SELECT id, gmail_id, thread_id, from_email, from_name, to_email, cc_emails, subject,
                LEFT(body_text, 5000) AS body_text,
                body_html,
                LEFT(body_text, 200) AS body_preview,
-               received_at, classification, reasoning,
+               received_at, classification, category, reasoning,
                LEFT(draft_response, 300) AS draft_preview,
                draft_response, status, locked_by, locked_at,
                validated_at, validated_by, created_at,
@@ -73,15 +73,15 @@ export default async function handler(req: Request) {
           END,
           received_at DESC
         LIMIT ${limit} OFFSET ${offset}
-      `;
+      `);
     } else {
       // Par défaut : les emails en attente de validation
-      emails = await db`
+      emails = await withCategoryColumn(() => db`
         SELECT id, gmail_id, thread_id, from_email, from_name, to_email, cc_emails, subject,
                LEFT(body_text, 5000) AS body_text,
                body_html,
                LEFT(body_text, 200) AS body_preview,
-               received_at, classification, reasoning,
+               received_at, classification, category, reasoning,
                LEFT(draft_response, 300) AS draft_preview,
                draft_response, status, locked_by, locked_at,
                validated_at, validated_by, created_at,
@@ -97,7 +97,7 @@ export default async function handler(req: Request) {
           END,
           received_at DESC
         LIMIT ${limit} OFFSET ${offset}
-      `;
+      `);
     }
 
     // Statistiques pour le dashboard

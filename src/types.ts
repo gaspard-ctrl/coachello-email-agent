@@ -1,4 +1,6 @@
 export type Classification = 'URGENT' | 'IMPORTANT' | 'NORMAL' | 'FAIBLE';
+/** Thème de l'email, indépendant de la priorité. null = aucune catégorie. */
+export type Category = 'RECRUTEMENT_COACH' | 'BUG' | 'COMMERCIAL' | 'FACTURATION' | 'MODIFICATION_SEANCE';
 export type EmailStatus = 'pending' | 'locked' | 'validated' | 'rejected' | 'sent' | 'draft_saved';
 
 export interface EmailAttachment {
@@ -24,6 +26,7 @@ export interface Email {
   body_preview?: string;
   received_at: string;
   classification: Classification;
+  category?: Category | null;
   reasoning: string;
   draft_response: string;
   draft_preview?: string;
@@ -52,6 +55,7 @@ export interface GmailEmail {
   is_starred: boolean;
   is_analyzed: boolean;
   classification?: Classification;
+  category?: Category | null;
   email_db_id?: string;
   status?: EmailStatus;
   /** Nombre de messages dans le thread (présent uniquement pour les lignes regroupées par thread). */
@@ -117,5 +121,46 @@ export const CLASSIFICATION_CONFIG: Record<Classification, {
     bg:     'bg-[#FDE8F2]',
     border: 'border-[#FDE8F2]',
     badge:  'bg-[#FDE8F2] text-[#C8A0BE]',
+  },
+};
+
+// Catégories : teintes distinctes du rose des priorités pour ne pas les confondre.
+export const CATEGORIES: Category[] = ['RECRUTEMENT_COACH', 'BUG', 'COMMERCIAL', 'FACTURATION', 'MODIFICATION_SEANCE'];
+
+export const CATEGORY_CONFIG: Record<Category, {
+  label: string;
+  short: string;
+  dot: string;
+  badge: string;
+}> = {
+  RECRUTEMENT_COACH: {
+    label: 'Recrutement de coach',
+    short: 'Recrutement',
+    dot:   'bg-[#8B6CD9]',
+    badge: 'bg-[#EFEAFB] text-[#5B3FA8] border border-[#DCD2F5]',
+  },
+  BUG: {
+    label: 'Bug',
+    short: 'Bug',
+    dot:   'bg-[#F08A24]',
+    badge: 'bg-[#FFF0E0] text-[#A8530B] border border-[#FBDDBB]',
+  },
+  COMMERCIAL: {
+    label: 'Commercial',
+    short: 'Commercial',
+    dot:   'bg-[#7A93B3]',
+    badge: 'bg-[#EAF0F6] text-[#3E5878] border border-[#D3DEEA]',
+  },
+  FACTURATION: {
+    label: 'Facturation',
+    short: 'Facturation',
+    dot:   'bg-[#3BAA6E]',
+    badge: 'bg-[#E4F5EC] text-[#1F7A4A] border border-[#C8EAD6]',
+  },
+  MODIFICATION_SEANCE: {
+    label: 'Modification de séance',
+    short: 'Séance',
+    dot:   'bg-[#2BA3CF]',
+    badge: 'bg-[#E2F3FA] text-[#0B6C8F] border border-[#C5E6F3]',
   },
 };

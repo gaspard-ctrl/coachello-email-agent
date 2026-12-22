@@ -21,6 +21,31 @@ export function getDb() {
 export type EmailStatus = 'pending' | 'locked' | 'validated' | 'rejected' | 'sent' | 'draft_saved';
 export type Classification = 'URGENT' | 'IMPORTANT' | 'NORMAL' | 'FAIBLE';
 
+// Libellés des catégories (clés = CATEGORIES de _claude.ts), utilisés dans l'alerte URGENT.
+export const CATEGORY_LABELS: Record<string, string> = {
+  RECRUTEMENT_COACH:   'Recrutement de coach',
+  BUG:                 'Bug',
+  COMMERCIAL:          'Commercial',
+  FACTURATION:         'Facturation',
+  MODIFICATION_SEANCE: 'Modification de séance',
+};
+
+/**
+ * La colonne emails.category a été ajoutée après coup. Si la base n'a pas encore
+ * été migrée, la 1re requête qui la lit échoue (42703 undefined_column) : on
+ * ajoute la colonne une fois puis on rejoue la requête. No-op une fois migrée.
+ */
+export async function withCategoryColumn<T>(query: () => Promise<T>): Promise<T> {
+  try {
+    return await query();
+  } catch (err) {
+    const e = err as { code?: string; message?: string };
+    if (e.code !== '42703' || !e.message?.includes('category')) throw err;
+    await getDb()`ALTER TABLE emails ADD COLUMN IF NOT EXISTS category VARCHAR(50)`;
+    return query();
+  }
+}
+
 export interface EmailRow {
   id: string;
   gmail_id: string;
@@ -34,6 +59,7 @@ export interface EmailRow {
   body_text: string;
   received_at: string;
   classification: Classification;
+  category: string | null;
   reasoning: string;
   draft_response: string;
   status: EmailStatus;

@@ -23,6 +23,8 @@ Supabase (PostgreSQL gratuit)
 ## Fonctionnalités
 
 - **Classification automatique** : chaque email reçu est classé par Claude (Urgent / Important / Normal / Faible)
+- **Catégorie** : en plus de la priorité, Claude donne le thème de l'email : Recrutement de coach, Bug, Commercial (démarchage/pub souvent Faible), Facturation, Modification de séance (annuler/décaler une séance), ou aucune. Filtres « Catégories » dans la barre latérale, badge dans la liste et le détail, catégorie rappelée dans l'alerte URGENT. Colonne `emails.category` (ajoutée automatiquement si la base n'est pas migrée). Les emails analysés avant l'ajout n'ont pas de catégorie
+- **Modèle Claude** : choix dans Admin > Modèle : Opus 5.5 (défaut code), Sonnet 5.5, Haiku 5.5, + anciens Sonnet 4.6 / Haiku 4.5
 - **Brouillon de réponse** : Claude rédige un brouillon basé sur le guide de réponses et les exemples
 - **Dashboard Kanban** : 4 colonnes par priorité, palette rose Coachello (#F0024F)
 - **Reply All** : les réponses incluent tous les destinataires (To + CC) sauf l'expéditeur Coachello

@@ -6,7 +6,7 @@
 // Reçoit gmail_id + thread_id en payload au lieu de lister les unread.
 // ============================================================
 import type { Config } from '@netlify/functions';
-import { getDb, corsHeaders, jsonResponse, errorResponse } from './_db.js';
+import { getDb, withCategoryColumn, CATEGORY_LABELS, corsHeaders, jsonResponse, errorResponse } from './_db.js';
 import { getGmailClient, extractBody, extractAttachments, getHeader, buildRawEmail, markAsRead, markAsUnread, getThreadHistory } from './_gmail.js';
 import { classifyAndDraftEmail } from './_claude.js';
 
@@ -40,12 +40,12 @@ export default async function handler(req: Request) {
     //    (sauf si l'utilisateur a fourni des instructions spécifiques : on relance l'analyse)
     const exists = userContext ? [] : await db`SELECT id FROM emails WHERE gmail_id = ${gmailId} LIMIT 1` as any[];
     if (exists.length > 0) {
-      const fullRow = await db`
+      const fullRow = await withCategoryColumn(() => db`
         SELECT id, gmail_id, thread_id, message_id, from_email, from_name, to_email, cc_emails, subject,
                LEFT(body_text, 5000) AS body_text,
                body_html,
                LEFT(body_text, 200) AS body_preview,
-               received_at, classification, reasoning,
+               received_at, classification, category, reasoning,
                LEFT(draft_response, 300) AS draft_preview,
                draft_response, status, locked_by, locked_at,
                validated_at, validated_by, created_at,
@@ -53,7 +53,7 @@ export default async function handler(req: Request) {
         FROM emails
         WHERE gmail_id = ${gmailId}
         LIMIT 1
-      ` as any[];
+      `) as any[];
       return jsonResponse({ success: true, email: fullRow[0] });
     }
 
@@ -151,26 +151,27 @@ export default async function handler(req: Request) {
     // ── Stocker en base (fallback progressif si colonnes manquantes) ──
     let upserted: any[] = [];
     try {
-      upserted = await db`
+      upserted = await withCategoryColumn(() => db`
         INSERT INTO emails (
           gmail_id, thread_id, message_id, from_email, from_name, to_email, cc_emails,
           subject, body_text, body_html, received_at,
-          classification, reasoning, draft_response, status, attachments
+          classification, category, reasoning, draft_response, status, attachments
         ) VALUES (
           ${gmailId}, ${effectiveThreadId}, ${messageId ?? ''}, ${fromEmail}, ${fromName}, ${toRaw ?? ''}, ${ccRaw ?? ''},
           ${subject}, ${bodyText ?? ''}, ${bodyHtml ?? ''}, ${receivedAt},
-          ${result.classification}, ${result.reasoning}, ${result.draft_response}, 'pending',
+          ${result.classification}, ${result.category}, ${result.reasoning}, ${result.draft_response}, 'pending',
           ${JSON.stringify(attachments)}::jsonb
         )
         ON CONFLICT (gmail_id) DO UPDATE SET
           body_html   = EXCLUDED.body_html,
           attachments = EXCLUDED.attachments,
           classification = EXCLUDED.classification,
+          category       = EXCLUDED.category,
           reasoning      = EXCLUDED.reasoning,
           draft_response = EXCLUDED.draft_response
         WHERE emails.status = 'pending'
         RETURNING (xmax = 0) AS inserted
-      ` as any[];
+      `) as any[];
     } catch (insertErr) {
       console.error('[analyze-email] INSERT principal échoué, tentative legacy:', insertErr);
       upserted = await db`
@@ -200,7 +201,7 @@ export default async function handler(req: Request) {
           to:      alertAddress,
           from:    senderEmail,
           subject: '🚨 MAIL URGENT SUR LA BOITE COACH',
-          body: `Un email urgent vient d'arriver sur la boîte Coachello.\n\nDe : ${fromName ? `${fromName} ` : ''}${fromEmail}\nObjet : ${subject}\n\nAnalyse : ${result.reasoning}\n\n→ Traiter sur ${process.env.URL ?? 'https://coachello-mail-agent.netlify.app'}`,
+          body: `Un email urgent vient d'arriver sur la boîte Coachello.\n\nDe : ${fromName ? `${fromName} ` : ''}${fromEmail}\nObjet : ${subject}${result.category ? `\nCatégorie : ${CATEGORY_LABELS[result.category]}` : ''}\n\nAnalyse : ${result.reasoning}\n\n→ Traiter sur ${process.env.URL ?? 'https://coachello-mail-agent.netlify.app'}`,
         });
         await gmail.users.messages.send({
           userId: 'me',
@@ -212,7 +213,7 @@ export default async function handler(req: Request) {
       }
     }
 
-    console.log(`[analyze-email] ✓ ${fromEmail} — ${subject} → ${result.classification}`);
+    console.log(`[analyze-email] ✓ ${fromEmail} — ${subject} → ${result.classification}${result.category ? ` / ${result.category}` : ''}`);
 
     // ── Si l'email était déjà lu, le repasser en non-lu pour qu'il apparaisse
     //    comme actionnable dans l'inbox (puisque l'utilisateur a explicitement
@@ -222,12 +223,12 @@ export default async function handler(req: Request) {
     }
 
     // ── Recharger la row complète (avec body_html) pour le front ──
-    const inserted = await db`
+    const inserted = await withCategoryColumn(() => db`
       SELECT id, gmail_id, thread_id, message_id, from_email, from_name, to_email, cc_emails, subject,
              LEFT(body_text, 5000) AS body_text,
              body_html,
              LEFT(body_text, 200) AS body_preview,
-             received_at, classification, reasoning,
+             received_at, classification, category, reasoning,
              LEFT(draft_response, 300) AS draft_preview,
              draft_response, status, locked_by, locked_at,
              validated_at, validated_by, created_at,
@@ -235,7 +236,7 @@ export default async function handler(req: Request) {
       FROM emails
       WHERE gmail_id = ${gmailId}
       LIMIT 1
-    ` as any[];
+    `) as any[];
 
     if (inserted.length === 0) {
       return errorResponse('Email inséré introuvable', 500);

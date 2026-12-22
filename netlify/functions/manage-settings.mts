@@ -4,7 +4,13 @@
 import type { Config } from '@netlify/functions';
 import { getDb, corsHeaders, jsonResponse, errorResponse } from './_db.js';
 
-const ALLOWED_MODELS = ['claude-sonnet-4-6', 'claude-haiku-4-5-20251001'];
+const ALLOWED_MODELS = [
+  'claude-opus-5-5',
+  'claude-sonnet-5-5',
+  'claude-haiku-5-5',
+  'claude-sonnet-4-6',
+  'claude-haiku-4-5-20251001',
+];
 
 async function ensureTable(db: ReturnType<typeof getDb>) {
   await db`

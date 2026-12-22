@@ -2,6 +2,7 @@
 // Chaque ligne : point non-lu, sender, subject + snippet, badge classif, date.
 
 import type { GmailEmail, Classification } from '../types'
+import { CATEGORY_CONFIG } from '../types'
 import { decodeHtmlEntities } from '../lib/htmlEntities'
 
 interface Props {
@@ -15,6 +16,8 @@ interface Props {
   onToggleSelect?: (gmailId: string) => void
   /** Toggle lu/non-lu d'un email depuis la liste (icône enveloppe au hover). */
   onToggleRead?: (gmailId: string, currentlyUnread: boolean) => void
+  /** Liste étroite (email ouvert à côté) : la catégorie n'est qu'une pastille. */
+  compact?: boolean
 }
 
 function timeLabel(dateStr: string): string {
@@ -59,7 +62,7 @@ const BADGE_LABEL: Record<Classification, string> = {
 
 export default function EmailList({
   emails, loading, onSelect, onLoadMore, hasMore,
-  selectable, selectedIds, onToggleSelect, onToggleRead,
+  selectable, selectedIds, onToggleSelect, onToggleRead, compact,
 }: Props) {
   if (loading && emails.length === 0) {
     return (
@@ -154,9 +157,24 @@ export default function EmailList({
               </div>
             </div>
 
-            {/* Badge */}
+            {/* Badges : catégorie (thème) + priorité */}
             {email.folder === 'inbox' && (
-              <div className="flex-shrink-0">
+              <div className="flex-shrink-0 flex items-center gap-1">
+                {email.is_analyzed && email.category && CATEGORY_CONFIG[email.category] && (
+                  compact ? (
+                    <span
+                      title={CATEGORY_CONFIG[email.category].label}
+                      className={`w-2 h-2 rounded-full ${CATEGORY_CONFIG[email.category].dot}`}
+                    />
+                  ) : (
+                    <span
+                      title={CATEGORY_CONFIG[email.category].label}
+                      className={`text-[10px] font-semibold px-2 py-0.5 rounded-full ${CATEGORY_CONFIG[email.category].badge}`}
+                    >
+                      {CATEGORY_CONFIG[email.category].short}
+                    </span>
+                  )
+                )}
                 {email.is_analyzed && email.classification ? (
                   <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full uppercase tracking-wide ${BADGE_STYLE[email.classification]}`}>
                     {BADGE_LABEL[email.classification]}

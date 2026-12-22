@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef } from 'react'
 import DOMPurify from 'dompurify'
-import { Email, EmailAttachment, CLASSIFICATION_CONFIG } from '../types'
+import { Email, EmailAttachment, CLASSIFICATION_CONFIG, CATEGORY_CONFIG } from '../types'
 import ThreadView, { ReplyTarget } from './ThreadView'
 
 interface Props {
@@ -169,6 +169,7 @@ export default function EmailDetail({ email, onClose, onAction, analyzing, onAna
   const htmlRef = useRef<HTMLDivElement>(null)
 
   const conf = CLASSIFICATION_CONFIG[email.classification] ?? CLASSIFICATION_CONFIG['NORMAL']
+  const categoryConf = email.category ? CATEGORY_CONFIG[email.category] : undefined
   const body = email.body_text || email.body_preview || '(corps vide)'
   const attachments: EmailAttachment[] = Array.isArray(email.attachments) ? email.attachments : []
   const fileAttachments = attachments.filter(a => !a.contentId || a.filename !== 'inline')
@@ -404,6 +405,11 @@ export default function EmailDetail({ email, onClose, onAction, analyzing, onAna
                   {showBundlePill && (
                     <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full uppercase tracking-wide flex-shrink-0 ${conf.badge}`}>
                       {conf.label}
+                    </span>
+                  )}
+                  {showBundlePill && categoryConf && (
+                    <span className={`text-[10px] font-semibold px-2 py-0.5 rounded-full flex-shrink-0 ${categoryConf.badge}`}>
+                      {categoryConf.label}
                     </span>
                   )}
                   {(onAnalyze || analyzing) && (

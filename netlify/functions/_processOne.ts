@@ -3,7 +3,7 @@
 // (extraction + Claude + insert DB). Utilisés par manual-poll (plan d'analyse),
 // sync-read (purge) et poll-emails-background (cron).
 // ============================================================
-import { getDb } from './_db.js';
+import { getDb, withCategoryColumn, CATEGORY_LABELS } from './_db.js';
 import { getGmailClient, extractBody, extractAttachments, getHeader, buildRawEmail, markAsRead, getThreadHistory } from './_gmail.js';
 import type { UnreadMessageRef } from './_gmail.js';
 import { classifyAndDraftEmail } from './_claude.js';
@@ -161,26 +161,27 @@ export async function processOneEmail(
     // ── Stocker en base (fallback progressif si colonnes manquantes) ──
     let inserted: any[] = [];
     try {
-      inserted = await db`
+      inserted = await withCategoryColumn(() => db`
         INSERT INTO emails (
           gmail_id, thread_id, message_id, from_email, from_name, to_email, cc_emails,
           subject, body_text, body_html, received_at,
-          classification, reasoning, draft_response, status, attachments
+          classification, category, reasoning, draft_response, status, attachments
         ) VALUES (
           ${gmailId}, ${effectiveThreadId}, ${messageId ?? ''}, ${fromEmail}, ${fromName}, ${toRaw ?? ''}, ${ccRaw ?? ''},
           ${subject}, ${effectiveBody ?? ''}, ${bodyHtml ?? ''}, ${receivedAt},
-          ${result.classification}, ${result.reasoning}, ${result.draft_response}, 'pending',
+          ${result.classification}, ${result.category}, ${result.reasoning}, ${result.draft_response}, 'pending',
           ${JSON.stringify(attachments)}::jsonb
         )
         ON CONFLICT (gmail_id) DO UPDATE SET
           body_html   = EXCLUDED.body_html,
           attachments = EXCLUDED.attachments,
           classification = EXCLUDED.classification,
+          category       = EXCLUDED.category,
           reasoning      = EXCLUDED.reasoning,
           draft_response = EXCLUDED.draft_response
         WHERE emails.status = 'pending'
         RETURNING id, (xmax = 0) AS inserted
-      ` as any[];
+      `) as any[];
     } catch (insertErr) {
       console.error('[processOneEmail] INSERT principal échoué, fallback legacy:', insertErr);
       inserted = await db`
@@ -210,7 +211,7 @@ export async function processOneEmail(
           to: alertAddress,
           from: senderEmail,
           subject: '🚨 MAIL URGENT SUR LA BOITE COACH',
-          body: `Un email urgent vient d'arriver.\n\nDe : ${fromName ? `${fromName} ` : ''}${fromEmail}\nObjet : ${subject}\n\nAnalyse : ${result.reasoning}\n\n→ Traiter sur ${process.env.URL ?? 'https://coachello-mail-agent.netlify.app'}`,
+          body: `Un email urgent vient d'arriver.\n\nDe : ${fromName ? `${fromName} ` : ''}${fromEmail}\nObjet : ${subject}${result.category ? `\nCatégorie : ${CATEGORY_LABELS[result.category]}` : ''}\n\nAnalyse : ${result.reasoning}\n\n→ Traiter sur ${process.env.URL ?? 'https://coachello-mail-agent.netlify.app'}`,
         });
         await gmail.users.messages.send({ userId: 'me', requestBody: { raw: alertRaw } });
       } catch (alertErr) {
