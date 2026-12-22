@@ -204,7 +204,7 @@ export default function EmailDetail({ email, onClose, onAction, analyzing, onAna
     return html
   })()
   const sanitizedHtml = resolvedHtml ? DOMPurify.sanitize(resolvedHtml, {
-    FORBID_TAGS: ['script', 'iframe', 'object', 'embed', 'form'],
+    FORBID_TAGS: ['script', 'iframe', 'object', 'embed', 'form', 'style'], // style : un <style> d'email restylerait tout le dashboard
     FORBID_ATTR: ['onerror', 'onclick', 'onload', 'onmouseover'],
     ADD_ATTR: ['target', 'src', 'alt', 'width', 'height', 'style'],
     ADD_DATA_URI_TAGS: ['img'],

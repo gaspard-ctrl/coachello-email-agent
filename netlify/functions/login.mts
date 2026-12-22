@@ -39,6 +39,12 @@ export default async function handler(req: Request) {
   return res;
 }
 
-export const config: Config = {
+// Rate limit Netlify (disponible sur tous les plans) : 20 requêtes/min par IP, puis 429.
+// Le délai d'1s ci-dessus ne suffit pas seul : rien n'empêche d'envoyer les essais en
+// parallèle. Le type Config de @netlify/functions 2.x ne connaît pas encore rateLimit.
+export const config: Config & {
+  rateLimit: { windowLimit: number; windowSize: number; aggregateBy: string[] };
+} = {
   path: '/api/login',
+  rateLimit: { windowLimit: 20, windowSize: 60, aggregateBy: ['ip', 'domain'] },
 };

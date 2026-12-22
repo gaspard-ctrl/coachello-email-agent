@@ -12,6 +12,9 @@ const corsHeaders: Record<string, string> = {
   'Access-Control-Allow-Headers': 'Content-Type',
 };
 
+// Images affichables sans risque (pas de SVG : il peut contenir du JS)
+const INLINE_IMAGE_TYPES = new Set(['image/png', 'image/jpeg', 'image/jpg', 'image/gif', 'image/webp', 'image/bmp', 'image/avif']);
+
 export default async function handler(req: Request) {
   if (req.method === 'OPTIONS') {
     return new Response(null, { status: 204, headers: corsHeaders });
@@ -44,17 +47,33 @@ export default async function handler(req: Request) {
     const base64 = res.data.data!.replace(/-/g, '+').replace(/_/g, '/');
     const buffer = Buffer.from(base64, 'base64');
 
+    // Le type vient de la pièce jointe, donc de l'expéditeur : un SVG ou un HTML piégé
+    // ouvert directement dans un onglet exécuterait son JS sur le domaine du dashboard
+    // (avec la session). Seuls images bitmap et PDF s'affichent ; le reste est téléchargé,
+    // et le CSP sandbox coupe tout script si le fichier est quand même ouvert.
+    const validType = /^[\w.+-]+\/[\w.+-]+$/.test(mimeType) ? mimeType.toLowerCase() : 'application/octet-stream';
+    const isPdf = validType === 'application/pdf';
+    const inlineSafe = isPdf || INLINE_IMAGE_TYPES.has(validType);
+    const disposition = download || !inlineSafe ? 'attachment' : 'inline';
+
     const headers: Record<string, string> = {
       ...corsHeaders,
-      'Content-Type': mimeType,
-      'Cache-Control': 'public, max-age=86400',  // Cache 24h
+      'Content-Type': validType,
+      // private : contenu authentifié, le CDN Netlify ne doit pas le mettre en cache
+      // (sa clé de cache ignore les cookies : il le resservirait sans session).
+      'Cache-Control': 'private, max-age=86400',
+      'X-Content-Type-Options': 'nosniff',
     };
+    // Pas de sandbox sur les PDF : Chrome refuse d'afficher un PDF dans un document sandboxé.
+    if (!isPdf) headers['Content-Security-Policy'] = "sandbox; default-src 'none'; img-src data:; style-src 'unsafe-inline'";
+
     if (filename) {
       // RFC 5987 — supporte accents/caractères non-ASCII
       const asciiName = filename.replace(/[^\x20-\x7E]/g, '_').replace(/"/g, "'");
       const encodedName = encodeURIComponent(filename);
-      const disposition = download ? 'attachment' : 'inline';
       headers['Content-Disposition'] = `${disposition}; filename="${asciiName}"; filename*=UTF-8''${encodedName}`;
+    } else {
+      headers['Content-Disposition'] = disposition;
     }
 
     return new Response(buffer, {

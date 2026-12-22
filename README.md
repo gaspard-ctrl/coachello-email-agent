@@ -166,6 +166,9 @@ Dans Netlify : Domain Settings → Add custom domain → `agent.coachello.io`
 - **Changer `APP_PASSWORD`** dans Netlify (puis redéployer) invalide toutes les sessions.
 - Le mot de passe n'est jamais dans le front ni dans le repo (public). Ne jamais préfixer un secret par `VITE_` : Vite l'intègre au JS du site.
 - `VITE_APP_PASSWORD` (ancienne variable, exposée dans l'ancien JS du site) est encore lue en secours si `APP_PASSWORD` est absent : la supprimer une fois `APP_PASSWORD` défini.
+- **Login limité** à 20 requêtes/min par IP (rate limit Netlify dans `login.mts`, 429 au-delà), en plus du délai d'1s par mauvais mot de passe. Le mot de passe doit quand même être long et aléatoire.
+- **Pièces jointes** (`/api/attachment`) : le type vient de l'expéditeur, donc seuls les images bitmap et les PDF s'affichent dans le navigateur ; tout le reste (SVG, HTML…) part en téléchargement, avec `nosniff` et un CSP `sandbox`. Réponses en `Cache-Control: private` (le CDN Netlify ignore les cookies dans sa clé de cache : un cache `public` resservirait la pièce jointe sans session).
+- **HTML des emails** nettoyé par DOMPurify (pas de `<script>`, `<style>`, `<iframe>`, `<form>`) : garder `dompurify` à jour (`npm audit`).
 
 ---
 
