@@ -5,21 +5,31 @@ import Anthropic from '@anthropic-ai/sdk';
 import { getDb } from './_db.js';
 
 // Catégorie = thème de l'email, indépendante de la priorité (un Bug peut être URGENT ou NORMAL).
-// null = aucune catégorie ne correspond.
-export const CATEGORIES = ['RECRUTEMENT_COACH', 'BUG', 'COMMERCIAL', 'FACTURATION', 'MODIFICATION_SEANCE'] as const;
+// Toujours renseignée (AUTRE par défaut) : en base, NULL veut dire « pas encore
+// catégorisé » (emails analysés avant l'ajout des catégories), rattrapé par categorizeEmails.
+export const CATEGORIES = ['RECRUTEMENT_COACH', 'BUG', 'COMMERCIAL', 'FACTURATION', 'MODIFICATION_SEANCE', 'AUTRE'] as const;
 export type Category = typeof CATEGORIES[number];
 
 export interface ClaudeEmailResult {
   classification: 'URGENT' | 'IMPORTANT' | 'NORMAL' | 'FAIBLE';
-  category: Category | null;
+  category: Category;
   reasoning: string;
   draft_response: string;
 }
 
-function normalizeCategory(value: unknown): Category | null {
+function normalizeCategory(value: unknown): Category {
   const v = typeof value === 'string' ? value.trim().toUpperCase() : '';
-  return (CATEGORIES as readonly string[]).includes(v) ? v as Category : null;
+  return (CATEGORIES as readonly string[]).includes(v) ? v as Category : 'AUTRE';
 }
+
+// Définitions communes à l'analyse complète et au rattrapage (categorizeEmails).
+const CATEGORY_DEFINITIONS = `- **RECRUTEMENT_COACH** : une personne qui candidate pour devenir coach Coachello, propose ses services de coach, ou suit sa candidature / son onboarding de nouveau coach
+- **BUG** : problème technique sur la plateforme ou l'app Coachello (connexion impossible, lien de séance qui ne marche pas, page en erreur, notification ou email de la plateforme non reçu...)
+- **COMMERCIAL** : démarchage reçu (prestataire, outil, agence), publicité, newsletter commerciale, spam commercial, mais aussi une vraie opportunité (prospect, demande de devis, partenariat, appel d'offres)
+- **FACTURATION** : facture, paiement, rémunération ou note d'honoraires d'un coach, relance de paiement, bon de commande, question sur un montant facturé
+- **MODIFICATION_SEANCE** : demande (souvent d'un coach, parfois d'un coaché) d'annuler, supprimer, décaler ou reprogrammer une séance, ou de signaler une absence à une séance
+- **AUTRE** : tout le reste (question d'un client ou d'un coach, notification automatique, code de connexion, information...)
+Si l'email touche plusieurs thèmes, prends celui qui porte l'action principale attendue.`;
 
 // ── Tarifs Anthropic (USD par million de tokens) ──
 // Cache read = 0.1× input, cache write = 1.25× input
@@ -175,9 +185,11 @@ async function callClaude(opts: {
   user: string;
   maxTokens: number;
   emailSubject?: string;
+  /** Force un modèle (tâche simple) au lieu de celui choisi dans l'Admin. */
+  model?: string;
 }): Promise<string> {
   const client = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY });
-  const model = await getConfiguredModel();
+  const model = opts.model ?? await getConfiguredModel();
   const thinking = isThinkingModel(model);
 
   // Le SDK 0.32 ne type pas output_config : on passe par une variable typée
@@ -264,13 +276,9 @@ Une action attendue du titulaire (même en Cc, même s'il est juste nommé dans 
 ${rulesText}
 
 ## Catégorie (thème de l'email, indépendant de la priorité)
-Donne aussi UNE catégorie, celle du sujet principal de l'email, ou null si aucune ne correspond :
-- **RECRUTEMENT_COACH** : une personne qui candidate pour devenir coach Coachello, propose ses services de coach, ou suit sa candidature / son onboarding de nouveau coach
-- **BUG** : problème technique sur la plateforme ou l'app Coachello (connexion impossible, lien de séance qui ne marche pas, page en erreur, notification ou email de la plateforme non reçu...)
-- **COMMERCIAL** : démarchage reçu (prestataire, outil, agence), publicité, newsletter commerciale, spam commercial, mais aussi une vraie opportunité (prospect, demande de devis, partenariat). Le démarchage, la pub et le spam sont FAIBLE ; seule une vraie opportunité pour Coachello justifie une priorité plus haute.
-- **FACTURATION** : facture, paiement, rémunération ou note d'honoraires d'un coach, relance de paiement, bon de commande, question sur un montant facturé
-- **MODIFICATION_SEANCE** : demande (souvent d'un coach, parfois d'un coaché) d'annuler, supprimer, décaler ou reprogrammer une séance, ou de signaler une absence à une séance
-Si l'email touche plusieurs thèmes, prends celui qui porte l'action principale attendue.
+Donne aussi UNE catégorie, celle du sujet principal de l'email :
+${CATEGORY_DEFINITIONS}
+Pour COMMERCIAL : le démarchage, la pub et le spam sont FAIBLE ; seule une vraie opportunité pour Coachello justifie une priorité plus haute.
 
 ## Exemples de réponses validées par l'équipe
 Ils montrent le fond et le ton attendus, pas la priorité. Leur signature peut être datée : en cas d'écart, le guide et les règles non négociables l'emportent.
@@ -286,7 +294,7 @@ ${WRITING_RULES}
 Réponds UNIQUEMENT en JSON valide, sans markdown autour, avec exactement cette structure :
 {
   "classification": "URGENT" | "IMPORTANT" | "NORMAL" | "FAIBLE",
-  "category": "RECRUTEMENT_COACH" | "BUG" | "COMMERCIAL" | "FACTURATION" | "MODIFICATION_SEANCE" | null,
+  "category": "RECRUTEMENT_COACH" | "BUG" | "COMMERCIAL" | "FACTURATION" | "MODIFICATION_SEANCE" | "AUTRE",
   "reasoning": "Explication courte de la classification (1-2 phrases)",
   "draft_response": "Le brouillon de réponse complet, prêt à être envoyé"
 }`;
@@ -331,6 +339,63 @@ Classifie cet email (priorité + catégorie) et rédige un brouillon de réponse
 }
 
 // ── Générer des questions de clarification ──────────────────────
+// Rattrapage : catégorise en un seul appel un lot d'emails déjà analysés (sans
+// toucher à la priorité ni au brouillon). Haiku suffit pour un simple thème.
+// Clés courtes (1, 2, ...) plutôt que les UUID : moins d'erreurs de recopie.
+// Un email absent du résultat (erreur API sur son appel individuel) reste à
+// catégoriser : il sera repris au passage suivant.
+export async function categorizeEmails(emails: Array<{
+  id: string;
+  fromEmail: string;
+  fromName: string;
+  subject: string;
+  body: string;
+}>): Promise<Record<string, Category>> {
+  if (emails.length === 0) return {};
+
+  const system = `Tu ranges par thème des emails reçus sur une boîte de Coachello, une plateforme de coaching digital (coaching humain + IA).
+Pour chaque email, donne UNE catégorie, celle de son sujet principal :
+${CATEGORY_DEFINITIONS}
+
+Réponds UNIQUEMENT en JSON valide, sans markdown autour : un objet dont chaque clé est le numéro de l'email et la valeur sa catégorie, par exemple {"1": "BUG", "2": "AUTRE"}.`;
+
+  const user = emails.map((e, i) =>
+    `### Email ${i + 1}\nDe : ${e.fromName ? `${e.fromName} ` : ''}<${e.fromEmail}>\nObjet : ${e.subject}\n${e.body.slice(0, 800)}`
+  ).join('\n\n');
+
+  const raw = await callClaude({
+    functionName: 'categorizeEmails',
+    system,
+    user,
+    maxTokens: 30 * emails.length + 200,
+    model: 'claude-haiku-5-5',
+  });
+
+  let parsed: Record<string, unknown>;
+  try {
+    parsed = parseClaudeJson<Record<string, unknown>>(raw);
+  } catch {
+    // JSON illisible. Seul : AUTRE, pour ne pas reprendre l'email en boucle.
+    // En lot : chaque email repassé seul (en parallèle), pour qu'un email piégeux
+    // ne bloque pas tout le rattrapage en refaisant le même lot à chaque passage.
+    if (emails.length === 1) return { [emails[0].id]: 'AUTRE' };
+    console.warn(`[categorizeEmails] JSON du lot illisible, reprise email par email (${emails.length})`);
+    const parts = await Promise.all(emails.map(e =>
+      categorizeEmails([e]).catch(err => {
+        console.error('[categorizeEmails] Échec pour un email, repris au passage suivant :', err);
+        return {};
+      }),
+    ));
+    return Object.assign({}, ...parts);
+  }
+  const result: Record<string, Category> = {};
+  emails.forEach((e, i) => {
+    // Email oublié ou valeur inconnue : AUTRE, pour ne pas le reprendre en boucle
+    result[e.id] = normalizeCategory(parsed[String(i + 1)]);
+  });
+  return result;
+}
+
 export async function askClarifyingQuestions(opts: {
   guide: string;
   fromEmail: string;

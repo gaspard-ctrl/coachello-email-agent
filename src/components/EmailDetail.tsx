@@ -10,11 +10,9 @@ export type LabelPatch = { classification?: Classification; category?: Category 
 const PRIORITY_OPTIONS: DropdownOption<Classification>[] =
   CLASSIFICATIONS.map(c => ({ value: c, label: CLASSIFICATION_CONFIG[c].label, dot: CLASSIFICATION_CONFIG[c].dot }))
 
-// 'NONE' = aucune catégorie (null en base)
-const CATEGORY_OPTIONS: DropdownOption<Category | 'NONE'>[] = [
-  { value: 'NONE', label: 'Aucune catégorie', dot: 'border border-dashed border-[#C8C0B5]', square: true },
-  ...CATEGORIES.map(c => ({ value: c, label: CATEGORY_CONFIG[c].label, dot: CATEGORY_CONFIG[c].dot, square: true })),
-]
+// Pas d'option « aucune » : AUTRE couvre le reste (null en base = pas encore catégorisé)
+const CATEGORY_OPTIONS: DropdownOption<Category>[] =
+  CATEGORIES.map(c => ({ value: c, label: CATEGORY_CONFIG[c].label, dot: CATEGORY_CONFIG[c].dot, square: true }))
 
 interface Props {
   email: Email
@@ -459,9 +457,9 @@ export default function EmailDetail({ email, onClose, onAction, analyzing, onAna
                   )}
                   {showBundlePill && (
                     <Dropdown
-                      value={email.category ?? 'NONE'}
+                      value={email.category ?? null}
                       options={CATEGORY_OPTIONS}
-                      onChange={c => changeLabels({ category: c === 'NONE' ? null : c })}
+                      onChange={c => changeLabels({ category: c })}
                       heading="Catégorie"
                       title="Changer la catégorie"
                       disabled={labelsSaving}

@@ -15,7 +15,8 @@ export interface DropdownOption<T extends string> {
 }
 
 interface Props<T extends string> {
-  value: T
+  /** null = aucune option cochée (ex. email pas encore catégorisé). */
+  value: T | null
   options: DropdownOption<T>[]
   onChange: (value: T) => void
   /** Contenu du bouton (la flèche est ajoutée automatiquement). */

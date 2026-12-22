@@ -23,7 +23,8 @@ Supabase (PostgreSQL gratuit)
 ## Fonctionnalités
 
 - **Classification automatique** : chaque email reçu est classé par Claude (Urgent / Important / Normal / Faible)
-- **Catégorie** : en plus de la priorité, Claude donne le thème de l'email : Recrutement de coach, Bug, Commercial (démarchage/pub souvent Faible), Facturation, Modification de séance (annuler/décaler une séance), ou aucune. Filtre par catégorie : menu déroulant « Catégorie » à droite de la barre de recherche, combinable avec le filtre de gauche (ex. Urgent + Bug). Les deux se répondent : les nombres du menu suivent le filtre de gauche, et les compteurs de gauche se limitent à la catégorie choisie (rappelée en haut des filtres, sauf « Read Faible » qui reste global). Badge dans la liste (entre le point non lu et l'expéditeur) et le détail, catégorie rappelée dans l'alerte URGENT. Colonne `emails.category` (ajoutée automatiquement si la base n'est pas migrée). Les emails analysés avant l'ajout n'ont pas de catégorie
+- **Catégorie** : en plus de la priorité, Claude donne le thème de l'email : Recrutement de coach, Bug, Commercial (démarchage/pub souvent Faible), Facturation, Modification de séance (annuler/décaler une séance) ou Autre (tout le reste). Filtre par catégorie : section « Catégories » de la barre de gauche, sous les priorités, combinable avec le filtre du dessus (ex. Urgent + Bug ; recliquer la catégorie active la retire). Les deux se répondent : les nombres des catégories suivent le filtre du dessus, et les compteurs du dessus se limitent à la catégorie choisie (sauf « Read Faible » qui reste global). Colonne catégorie dans la liste (entre le point non lu et l'expéditeur), badge dans le détail, catégorie rappelée dans l'alerte URGENT. Colonne `emails.category` (ajoutée automatiquement si la base n'est pas migrée) : NULL = pas encore catégorisé
+- **Rattrapage des catégories** : les emails analysés avant l'ajout des catégories sont catégorisés en tâche de fond par le dashboard (`POST /api/categorize`, lots de 20, Haiku 5.5, priorité et brouillon inchangés), jusqu'à ce qu'il n'en reste plus
 - **Correction manuelle** : dans le détail d'un email analysé, les pastilles priorité et catégorie sont des menus déroulants. Le changement est enregistré en base (`POST /api/emails/:id/labels`) et mis à jour tout de suite dans la liste et les compteurs. Il n'apprend rien à Claude (pour un expéditeur récurrent, créer une règle dans Admin > Règles)
 - **Modèle Claude** : choix dans Admin > Modèle : Opus 5.5 (défaut code), Sonnet 5.5, Haiku 5.5, + anciens Sonnet 4.6 / Haiku 4.5
 - **Brouillon de réponse** : Claude rédige un brouillon basé sur le guide de réponses et les exemples
@@ -185,6 +186,7 @@ coachello-email-agent/
 │   ├── poll-emails-background.mts  ← Cron horaire : analyse les non-lus restants
 │   ├── get-emails.mts              ← GET /api/emails
 │   ├── email-action.mts            ← POST /api/emails/:id/:action (lock, validate, draft, reject, report, labels, ask)
+│   ├── categorize-emails.mts       ← POST /api/categorize : rattrapage des catégories manquantes (Haiku)
 │   ├── email-redraft-background.mts ← Background function pour redraft Claude
 │   ├── bulk-action.mts             ← POST /api/bulk-action (mark all as read)
 │   ├── upload-guide.mts            ← GET/POST /api/guide
@@ -199,7 +201,7 @@ coachello-email-agent/
 │       ├── Dashboard.tsx            ← Kanban 4 colonnes + polling
 │       ├── EmailCard.tsx            ← Carte email avec bordure colorée
 │       ├── EmailDetail.tsx          ← Modal détail + actions + redraft + priorité/catégorie modifiables
-│       ├── Dropdown.tsx             ← Menu déroulant (filtre catégorie, priorité/catégorie d'un email)
+│       ├── Dropdown.tsx             ← Menu déroulant (priorité/catégorie d'un email)
 │       └── AdminPanel.tsx           ← Guide + Exemples + Règles
 ├── public/
 │   ├── logo-coachello.png

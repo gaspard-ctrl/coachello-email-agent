@@ -80,8 +80,9 @@ export default function EmailList({
   }
 
   // Colonne catégorie (entre le point non-lu et l'expéditeur) : largeur fixe pour
-  // garder les noms alignés, affichée seulement si au moins un email en a une.
-  const showCategoryCol = emails.some(e => e.folder === 'inbox' && e.is_analyzed && e.category && CATEGORY_CONFIG[e.category])
+  // garder les noms alignés, toujours là pour la boîte de réception (pas pour les
+  // envois). Vide tant que l'email n'est pas analysé ou pas encore catégorisé.
+  const showCategoryCol = emails.some(e => e.folder === 'inbox')
 
   return (
     <div className="flex flex-col">
@@ -158,7 +159,8 @@ export default function EmailList({
             {/* Contenu */}
             <div className="flex-1 min-w-0 flex flex-col md:flex-row md:items-center md:gap-2">
               <div className="flex items-center justify-between md:contents">
-                <div className={`md:w-40 md:flex-shrink-0 truncate text-[13px] flex items-center gap-1.5 ${isUnread ? 'font-semibold text-[#1a1a1a]' : 'text-[#666]'}`}>
+                {/* Liste étroite : le nom peut rétrécir, sinon il passe sous le badge de priorité */}
+                <div className={`md:w-40 ${compact ? 'min-w-0' : 'md:flex-shrink-0'} truncate text-[13px] flex items-center gap-1.5 ${isUnread ? 'font-semibold text-[#1a1a1a]' : 'text-[#666]'}`}>
                   {prefix && <span className="text-[#aaa] mr-1 text-[11px]">{prefix}</span>}
                   <span className="truncate">{name}</span>
                   {email.thread_count && email.thread_count > 1 && (

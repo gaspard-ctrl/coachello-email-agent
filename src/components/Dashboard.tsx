@@ -5,7 +5,6 @@ import { CATEGORIES, CATEGORY_CONFIG } from '../types'
 import EmailList from './EmailList'
 import EmailDetail, { type LabelPatch } from './EmailDetail'
 import ComposeEmail from './ComposeEmail'
-import Dropdown, { type DropdownOption } from './Dropdown'
 import { apiGet, apiPost, apiFetch } from '../lib/api'
 import { inboxCache } from '../lib/inboxCache'
 
@@ -53,7 +52,8 @@ export default function Dashboard() {
   const [nextPageToken, setNextPageToken] = useState<string | null>(inboxCache.nextPageToken ?? null)
 
   const [filter, setFilter] = useState<Filter>('all')
-  // Filtre catégorie (dropdown) : se combine avec le filtre de gauche (ex. Urgent + Bug)
+  // Filtre catégorie (2e section de la barre de gauche) : se combine avec le filtre
+  // du dessus (ex. Urgent + Bug)
   const [categoryFilter, setCategoryFilter] = useState<CategoryFilter>('ALL')
   const [selectedEmail, setSelectedEmail] = useState<Email | null>(null)
   const [analyzing, setAnalyzing] = useState(false)
@@ -246,10 +246,47 @@ export default function Dashboard() {
     if (!auto || analyzed > 0) await refreshAll()
   }, [refreshAll, upsertAnalyzed])
 
+  // ─────────────────────────────────────────────────────────────
+  // Rattrapage des catégories : les emails analysés avant l'ajout des catégories
+  // n'en ont pas (NULL en base). Le serveur les catégorise par lots de 20 (Haiku,
+  // sans toucher à la priorité ni au brouillon) ; on boucle tant qu'il en reste.
+  // ─────────────────────────────────────────────────────────────
+  const categorizeRunning = useRef(false)
+  const categorizeMissing = useCallback(async () => {
+    if (categorizeRunning.current) return
+    categorizeRunning.current = true
+    try {
+      // 5 lots max par passage (100 emails), la suite au passage suivant (2 min)
+      for (let i = 0; i < 5; i++) {
+        const res = await apiPost<{ updated: { gmail_id: string; category: Category }[]; remaining: number }>(
+          '/categorize', {},
+        )
+        if (res.updated.length > 0) {
+          const byId = new Map(res.updated.map(u => [u.gmail_id, u.category]))
+          const withCategory = <T extends { gmail_id: string; category?: Category | null }>(e: T): T =>
+            byId.has(e.gmail_id) ? { ...e, category: byId.get(e.gmail_id) } : e
+          setAnalyzedEmails(prev => {
+            const next = prev.map(withCategory)
+            inboxCache.analyzedEmails = next
+            return next
+          })
+          // Les emails déjà traités (validés, envoyés...) tiennent leur catégorie de /gmail-inbox
+          setGmailEmails(prev => prev.map(withCategory))
+        }
+        if (res.remaining === 0 || res.updated.length === 0) break
+      }
+    } catch (err) {
+      console.error('Erreur rattrapage catégories:', err)
+    } finally {
+      categorizeRunning.current = false
+    }
+  }, [])
+
   // Au mount : si rien en cache, fetch ; sinon refresh en arrière-plan.
-  // Après chaque refresh, on analyse automatiquement les nouveaux non-lus.
+  // Après chaque refresh, on analyse automatiquement les nouveaux non-lus,
+  // puis on rattrape les catégories manquantes.
   useEffect(() => {
-    const tick = () => refreshAll().then(() => analyzeUnread(true))
+    const tick = () => refreshAll().then(() => analyzeUnread(true)).then(categorizeMissing)
     tick()
     const interval = setInterval(tick, 2 * 60 * 1000)
     const onRefresh = () => { refreshAll() }
@@ -258,7 +295,7 @@ export default function Dashboard() {
       clearInterval(interval)
       window.removeEventListener('dashboard:refresh', onRefresh)
     }
-  }, [refreshAll, analyzeUnread])
+  }, [refreshAll, analyzeUnread, categorizeMissing])
 
   // ─────────────────────────────────────────────────────────────
   // Merge & filter
@@ -287,7 +324,7 @@ export default function Dashboard() {
     })
   }, [gmailEmails, analyzedByGmailId])
 
-  // Threads de la catégorie choisie dans le dropdown (null = toutes les catégories)
+  // Threads de la catégorie choisie (null = toutes les catégories)
   const categoryThreads = useMemo(() => {
     if (categoryFilter === 'ALL') return null
     return new Set(
@@ -298,7 +335,7 @@ export default function Dashboard() {
   const counts = useMemo(() => {
     // Tous les compteurs comptent des THREADS uniques (pas des messages),
     // et chaque compteur reflète exactement la liste affichée quand on clique
-    // sur le filtre correspondant, catégorie du dropdown comprise (Urgent + Bug).
+    // sur le filtre correspondant, catégorie choisie comprise (Urgent + Bug).
     const c: Record<Filter, number> = { all: 0, unread: 0, URGENT: 0, IMPORTANT: 0, NORMAL: 0, FAIBLE: 0, unanalyzed: 0, sent: 0 }
     const inCategory = (e: GmailEmail) => !categoryThreads || categoryThreads.has(e.thread_id || e.gmail_id)
 
@@ -373,10 +410,10 @@ export default function Dashboard() {
     return list
   }, [enrichedInbox, sentEmails, filter])
 
-  // Pas de catégorie sur les envois : le dropdown est désactivé et ignoré
+  // Pas de catégorie sur les envois : la section Catégories est désactivée et ignorée
   const categoryActive = categoryFilter !== 'ALL' && filter !== 'sent'
 
-  // Compteurs du dropdown : threads de chaque catégorie DANS la liste de gauche courante
+  // Compteurs des catégories : threads de chaque catégorie DANS la liste du filtre du dessus
   const categoryCounts = useMemo(() => {
     const sets = new Map<Category, Set<string>>(CATEGORIES.map(k => [k, new Set<string>()]))
     for (const e of baseList) {
@@ -384,14 +421,6 @@ export default function Dashboard() {
     }
     return new Map(CATEGORIES.map(k => [k, sets.get(k)?.size ?? 0]))
   }, [baseList])
-
-  const categoryOptions = useMemo<DropdownOption<CategoryFilter>[]>(() => [
-    { value: 'ALL', label: 'Toutes les catégories' },
-    ...CATEGORIES.map(c => ({
-      value: c, label: CATEGORY_CONFIG[c].label, dot: CATEGORY_CONFIG[c].dot, square: true,
-      count: categoryCounts.get(c) ?? 0,
-    })),
-  ], [categoryCounts])
 
   const filteredEmails = useMemo(() => {
     // Filtre catégorie : on garde les threads dont un message analysé a la catégorie
@@ -664,7 +693,7 @@ export default function Dashboard() {
     setReadingFaible(false)
   }
 
-  const handlePoll = () => { analyzeUnread(false) }
+  const handlePoll = () => { analyzeUnread(false).then(categorizeMissing) }
 
   const openUsage = async () => {
     setUsageOpen(true)
@@ -700,7 +729,7 @@ export default function Dashboard() {
 
       {/* ── Sidebar collapsée (juste les dots) quand un email est ouvert ── */}
       {selectedEmail && (
-        <aside className="w-12 flex-shrink-0 flex flex-col items-center gap-2 pt-1">
+        <aside className="w-12 flex-shrink-0 flex flex-col items-center gap-2 pt-1 pb-1 overflow-y-auto">
           {FILTERS.map(f => {
             const active = filter === f.key
             const count = counts[f.key]
@@ -728,6 +757,25 @@ export default function Dashboard() {
             )
           })}
           <div className="w-6 h-px bg-[#D8D0C5] my-1" />
+          {CATEGORIES.map(c => {
+            const conf = CATEGORY_CONFIG[c]
+            const active = categoryFilter === c
+            const count = categoryCounts.get(c) ?? 0
+            return (
+              <button
+                key={c}
+                onClick={() => setCategoryFilter(active ? 'ALL' : c)}
+                disabled={filter === 'sent'}
+                title={filter === 'sent' ? 'Pas de catégorie sur les envois' : `${conf.label} (${count})`}
+                className={`flex-shrink-0 w-8 h-8 rounded-lg flex items-center justify-center transition-all disabled:opacity-40 ${
+                  active ? 'ring-2 ring-[#1a1a1a] ring-offset-2 ring-offset-[#F5F0EA]' : 'hover:bg-[#F0EDE8]'
+                }`}
+              >
+                <span className={`w-3 h-3 rounded-sm ${conf.dot}`} />
+              </button>
+            )
+          })}
+          <div className="w-6 h-px bg-[#D8D0C5] my-1" />
           <button
             onClick={() => setComposing(true)}
             title="Nouveau mail"
@@ -751,21 +799,9 @@ export default function Dashboard() {
       )}
 
       {/* ── Sidebar gauche (large) : filtres + boutons quand aucun email ouvert ── */}
-      <aside className={`w-56 flex-shrink-0 flex-col gap-1.5 ${selectedEmail ? 'hidden' : 'flex'}`}>
-        <div className="flex items-center justify-between gap-2 px-2 mb-1">
+      <aside className={`w-56 flex-shrink-0 flex-col gap-1 overflow-y-auto pb-1 ${selectedEmail ? 'hidden' : 'flex'}`}>
+        <div className="px-2 mb-1">
           <span className="text-[10px] uppercase tracking-widest font-bold text-[#aaa]">Filtres</span>
-          {categoryFilter !== 'ALL' && (
-            <button
-              onClick={() => setCategoryFilter('ALL')}
-              title="Compteurs limités à cette catégorie. Cliquer pour revenir à toutes les catégories"
-              className={`inline-flex items-center gap-1 text-[10px] font-semibold px-2 py-0.5 rounded-full ${CATEGORY_CONFIG[categoryFilter].badge}`}
-            >
-              {CATEGORY_CONFIG[categoryFilter].short}
-              <svg className="w-2.5 h-2.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={3} d="M6 18L18 6M6 6l12 12" />
-              </svg>
-            </button>
-          )}
         </div>
         {FILTERS.map(f => {
           const active = filter === f.key
@@ -775,7 +811,7 @@ export default function Dashboard() {
             <button
               key={f.key}
               onClick={() => setFilter(f.key)}
-              className={`flex items-center justify-between px-3 py-2 rounded-xl text-sm transition-colors ${
+              className={`flex items-center justify-between px-3 py-1.5 rounded-xl text-sm transition-colors ${
                 active
                   ? 'bg-[#F0024F] text-white font-semibold shadow-sm'
                   : 'text-[#555] hover:bg-[#F0EDE8]'
@@ -796,7 +832,52 @@ export default function Dashboard() {
           )
         })}
 
-        <div className="mt-6 px-2 flex flex-col gap-2">
+        {/* Catégories : 2e filtre, combiné avec celui du dessus (ex. Urgent + Bug).
+            Recliquer sur la catégorie active la retire. */}
+        <div className="flex items-center justify-between gap-2 px-2 mt-3 mb-1">
+          <span
+            className="text-[10px] uppercase tracking-widest font-bold text-[#aaa]"
+            title="Se combine avec le filtre du dessus : les compteurs du dessus se limitent à la catégorie choisie"
+          >
+            Catégories
+          </span>
+          {categoryFilter !== 'ALL' && (
+            <button
+              onClick={() => setCategoryFilter('ALL')}
+              className="text-[10px] font-medium text-[#aaa] hover:text-[#E8452A] underline underline-offset-2"
+            >
+              Toutes
+            </button>
+          )}
+        </div>
+        {CATEGORIES.map(c => {
+          const conf = CATEGORY_CONFIG[c]
+          const active = categoryFilter === c
+          const count = categoryCounts.get(c) ?? 0
+          return (
+            <button
+              key={c}
+              onClick={() => setCategoryFilter(active ? 'ALL' : c)}
+              disabled={filter === 'sent'}
+              title={filter === 'sent' ? 'Pas de catégorie sur les envois' : active ? 'Retirer ce filtre' : undefined}
+              className={`flex items-center justify-between px-3 py-1 rounded-xl text-[13px] transition-colors disabled:opacity-40 disabled:cursor-not-allowed ${
+                active ? `${conf.badge} font-semibold shadow-sm` : 'border border-transparent text-[#555] hover:bg-[#F0EDE8]'
+              }`}
+            >
+              <span className="flex items-center gap-2 min-w-0">
+                <span className={`w-2.5 h-2.5 rounded-sm flex-shrink-0 ${conf.dot}`} />
+                <span className="truncate">{conf.label}</span>
+              </span>
+              <span className={`text-[11px] font-bold px-2 py-0.5 rounded-full ${
+                active ? 'bg-white/70' : 'bg-[#EDE8E0] text-[#888]'
+              }`}>
+                {count}
+              </span>
+            </button>
+          )
+        })}
+
+        <div className="mt-3 px-2 flex flex-col gap-2">
           <button
             onClick={() => setComposing(true)}
             className="w-full px-3 py-2 rounded-xl font-semibold text-[#F0024F] border border-[#F0024F] hover:bg-[#FEE9E5] transition-colors text-sm shadow-sm"
@@ -907,26 +988,6 @@ export default function Dashboard() {
                   </button>
                 )}
               </form>
-              <Dropdown
-                value={categoryFilter}
-                options={categoryOptions}
-                onChange={setCategoryFilter}
-                align="right"
-                heading="Filtrer par catégorie"
-                disabled={filter === 'sent'}
-                title={filter === 'sent' ? 'Pas de catégorie sur les envois' : 'Filtrer par catégorie'}
-                triggerClassName={`gap-1.5 rounded-full px-3 py-1.5 text-[12.5px] font-medium ${
-                  categoryActive
-                    ? CATEGORY_CONFIG[categoryFilter as Category].badge
-                    : 'bg-[#F5F0EA] text-[#555] hover:bg-[#EDE8E0]'
-                }`}
-                trigger={categoryActive ? (
-                  <>
-                    <span className={`w-2 h-2 rounded-sm ${CATEGORY_CONFIG[categoryFilter as Category].dot}`} />
-                    {CATEGORY_CONFIG[categoryFilter as Category].short}
-                  </>
-                ) : 'Catégorie'}
-              />
             </div>
             {search && (
               <p className="text-[10.5px] text-[#888] mt-1 px-2">

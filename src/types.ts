@@ -1,6 +1,6 @@
 export type Classification = 'URGENT' | 'IMPORTANT' | 'NORMAL' | 'FAIBLE';
 /** Thème de l'email, indépendant de la priorité. null = aucune catégorie. */
-export type Category = 'RECRUTEMENT_COACH' | 'BUG' | 'COMMERCIAL' | 'FACTURATION' | 'MODIFICATION_SEANCE';
+export type Category = 'RECRUTEMENT_COACH' | 'BUG' | 'COMMERCIAL' | 'FACTURATION' | 'MODIFICATION_SEANCE' | 'AUTRE';
 export type EmailStatus = 'pending' | 'locked' | 'validated' | 'rejected' | 'sent' | 'draft_saved';
 
 export interface EmailAttachment {
@@ -133,7 +133,8 @@ export const CLASSIFICATION_CONFIG: Record<Classification, {
 };
 
 // Catégories : teintes distinctes du rose des priorités pour ne pas les confondre.
-export const CATEGORIES: Category[] = ['RECRUTEMENT_COACH', 'BUG', 'COMMERCIAL', 'FACTURATION', 'MODIFICATION_SEANCE'];
+// null en base = pas encore catégorisé (rattrapé en tâche de fond par /api/categorize).
+export const CATEGORIES: Category[] = ['RECRUTEMENT_COACH', 'BUG', 'COMMERCIAL', 'FACTURATION', 'MODIFICATION_SEANCE', 'AUTRE'];
 
 export const CATEGORY_CONFIG: Record<Category, {
   label: string;
@@ -170,5 +171,11 @@ export const CATEGORY_CONFIG: Record<Category, {
     short: 'Séance',
     dot:   'bg-[#2BA3CF]',
     badge: 'bg-[#E2F3FA] text-[#0B6C8F] border border-[#C5E6F3]',
+  },
+  AUTRE: {
+    label: 'Autre',
+    short: 'Autre',
+    dot:   'bg-[#C9C2B8]',
+    badge: 'bg-[#F5F0EA] text-[#888] border border-[#E5DDD0]',
   },
 };

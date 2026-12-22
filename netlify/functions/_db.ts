@@ -28,6 +28,7 @@ export const CATEGORY_LABELS: Record<string, string> = {
   COMMERCIAL:          'Commercial',
   FACTURATION:         'Facturation',
   MODIFICATION_SEANCE: 'Modification de séance',
+  AUTRE:               'Autre',
 };
 
 /**
